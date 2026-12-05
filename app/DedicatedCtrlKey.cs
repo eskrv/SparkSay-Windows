@@ -4,20 +4,41 @@ namespace SparkSay;
 
 // A dedicated dictation key: only the selected right Ctrl is reserved. Other
 // keyboard input is passed through immediately, not stored or inspected.
+// The hook lives on its own thread: every keystroke in the system waits for it,
+// so a busy interface thread must never be in that path, and Windows silently
+// removes a hook that answers too slowly.
 internal sealed class DedicatedCtrlKey : IDisposable
 {
     private const int RightCtrl = 0xA3;
+    private const uint WmQuit = 0x0012;
     private readonly Dispatcher dispatcher;
     private readonly Action<bool> edge;
     private readonly KeyboardProc callback;
+    private readonly Thread thread;
+    private readonly ManualResetEventSlim ready = new();
     private nint hook;
-    private bool down, armed, disposed;
+    private uint threadId;
+    private bool down, armed;
+    private volatile bool disposed;
     internal DedicatedCtrlKey(Dispatcher dispatcher, Action<bool> edge)
     {
         this.dispatcher=dispatcher; this.edge=edge; callback=OnKey;
         armed=(GetAsyncKeyState(RightCtrl)&0x8000)==0;
-        hook=SetWindowsHookEx(13,callback,GetModuleHandle(null),0);
+        thread=new Thread(Run){IsBackground=true,Name="SparkSay right Ctrl hook"};
+        thread.Start(); ready.Wait();
         if(hook==0)throw new InvalidOperationException("Cannot reserve Right Ctrl");
+    }
+    private void Run()
+    {
+        threadId=GetCurrentThreadId();
+        // Create this thread's message queue before anything can be posted to it.
+        PeekMessage(out _,0,0,0,0);
+        hook=SetWindowsHookEx(13,callback,GetModuleHandle(null),0);
+        ready.Set();
+        if(hook==0)return;
+        // The hook is called from inside GetMessage; the loop ends on WM_QUIT.
+        try { while(GetMessage(out _,0,0,0)>0){} }
+        finally { UnhookWindowsHookEx(hook); }
     }
     private nint OnKey(int code,nint message,nint data)
     {
@@ -40,12 +61,17 @@ internal sealed class DedicatedCtrlKey : IDisposable
     {
         if(disposed)return;
         disposed=true;
-        if(hook!=0){UnhookWindowsHookEx(hook);hook=0;}
+        if(hook!=0){PostThreadMessage(threadId,WmQuit,0,0);thread.Join(2000);}
     }
     private delegate nint KeyboardProc(int code,nint message,nint data);
+    [StructLayout(LayoutKind.Sequential)] private struct Message { internal nint Window; internal uint Id; internal nint WParam, LParam; internal uint Time; internal int X, Y; }
     [DllImport("user32.dll",SetLastError=true)] private static extern nint SetWindowsHookEx(int id,KeyboardProc callback,nint module,uint thread);
     [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook,int code,nint message,nint data);
     [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")] private static extern int GetMessage(out Message message,nint window,uint first,uint last);
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out Message message,nint window,uint first,uint last,uint remove);
+    [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread,uint message,nint wParam,nint lParam);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
 }

@@ -16,7 +16,7 @@ public partial class MainWindow : Window
     private GlobalHotkey? hotkey; private System.Windows.Forms.NotifyIcon? tray; private bool exitRequested;
     private Recording? recording;
     private DesktopTarget? target; private DesktopTarget.PasteFallback? fallbackTarget; private nint originalWindow;
-    private bool busy, global, stopPending, deliveryFailed, loaded; private Task deliveryTask = Task.CompletedTask; private long nextLiveAttempt;
+    private bool busy, global, stopPending, cancelRequested, deliveryFailed, loaded; private Task deliveryTask = Task.CompletedTask; private long nextLiveAttempt;
     private string lastPreview = "", delivered = "", latestStable = "", latestCommitted = ""; private long previewChangedAt; private sealed record PreviewFrame(Recording Source, string Text, string Stable, string Committed, float Level); private PreviewFrame? pendingPreview; private readonly System.Windows.Threading.DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
     private readonly Stopwatch elapsed = new(); private readonly LiveRevisionPolicy liveRevision = new();
     public MainWindow() : this(false) { }
@@ -28,17 +28,22 @@ public partial class MainWindow : Window
         KeepHistory.IsChecked = settings.KeepHistory; JournalEnabled.IsChecked = settings.KeepHistory; HotkeyText.Text = settings.Hotkey;
         InsertionChoice.SelectedIndex = settings.InsertAfterDictation ? 1 : 0; RefreshInsertionDescription(); HoldMode.IsChecked = settings.PushToTalk; ToggleMode.IsChecked = !settings.PushToTalk; TopPanel.IsChecked = settings.OverlayAtTop;
         ShowPreview.IsChecked = settings.ShowTranscript; ShowWave.IsChecked = settings.ShowWave; IndicatorChoice.SelectedIndex = settings.ShowWave && settings.ShowTranscript ? 2 : settings.ShowTranscript ? 1 : 0; PositionChoice.SelectedIndex = settings.OverlayAtTop ? 1 : 0; TaskbarToggle.IsChecked = settings.ShowTaskbar;
-        LoginToggle.IsChecked = settings.LaunchAtLogin; ShowInTaskbar = settings.ShowTaskbar;
+        LoginToggle.IsChecked = settings.LaunchAtLogin; AutoUpdateToggle.IsChecked = settings.AutoUpdateCheck; ShowInTaskbar = settings.ShowTaskbar;
         EffectChoice.SelectedIndex = Array.IndexOf(new[] { "Lightning", "Fire", "Ice", "Metal", "Stardust", "None" }, settings.Effect);
         OpacitySlider.Value = settings.EffectOpacity; ScaleSlider.Value = settings.EffectScale;
-        RefreshDictionary(); loaded = true; RefreshShortcutHint(); previewTimer.Tick += (_, _) => DrainPreview();
+        RefreshDictionary(); loaded = true; RefreshShortcutHint(); previewTimer.Tick += (_, _) => DrainPreview(); demoClock.Tick += (_, _) => DemoTick();
         if (verification) { Closed += (_, _) => overlay.Dispose(); return; }
         previewTimer.Start();
+        // A newer version is looked for a few seconds after start, when nothing else is loading.
+        Loaded += async (_, _) => { await Task.Delay(4000); await LookForUpdate(); };
+        updateTimer.Tick += async (_, _) => await LookForUpdate(); updateTimer.Start();
         SourceInitialized += (_, _) =>
         {
             hotkey = new GlobalHotkey((HwndSource)PresentationSource.FromVisual(this)!);
             hotkey.Pressed += () => { DeliveryLog.Write("hotkey:pressed"); if (HotkeyText.IsKeyboardFocusWithin) return; if (settings.PushToTalk) { if (recording == null && !busy) _ = Begin(true); } else _ = Toggle(true); };
             hotkey.Released += () => { DeliveryLog.Write("hotkey:released"); if (!global) return; if (busy) { stopPending = true; recording?.RequestStop(); } else if (recording != null) _ = End(); };
+            // The dictation key was only part of a shortcut (Ctrl+C, Ctrl+click): stop and leave no text behind.
+            hotkey.Cancelled += () => { DeliveryLog.Write("hotkey:cancelled"); if (!global) return; cancelRequested = true; if (busy) { stopPending = true; recording?.RequestStop(); } else if (recording != null) _ = End(); };
             ConfigureHotkey();
         };
         tray = new System.Windows.Forms.NotifyIcon { Icon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!) ?? System.Drawing.SystemIcons.Application, Text = "SparkSay", Visible = true };
@@ -48,7 +53,7 @@ public partial class MainWindow : Window
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(() => { Show(); WindowState = WindowState.Normal; Activate(); });
         Loaded += (_, _) => { if (Environment.GetCommandLineArgs().Contains("--background")) Hide(); };
         Closing += (_, e) => { if (busy || recording != null) { e.Cancel = true; exitRequested = false; Status.Text = "Сначала завершите диктовку или загрузку."; } else if (!exitRequested) { e.Cancel = true; Hide(); } };
-        Closed += (_, _) => { previewTimer.Stop(); TinyAsr.ClearCache(); hotkey?.Dispose(); overlay.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } };
+        Closed += (_, _) => { previewTimer.Stop(); TinyAsr.ClearCache(); BatchRecognizer.ClearCache(); hotkey?.Dispose(); overlay.Dispose(); if (tray != null) { tray.Visible = false; tray.Dispose(); } };
     }
     private void Navigate(FrameworkElement page)
     { foreach (var p in new FrameworkElement[] { DictationPage, HistoryPage, ModelsPage, SettingsPage, DictionaryPage }) p.Visibility = p == page ? Visibility.Visible : Visibility.Collapsed; foreach (var (button, p) in new (Button, FrameworkElement)[] { (NavDictation, DictationPage), (NavHistory, HistoryPage), (NavModels, ModelsPage), (NavSettings, SettingsPage), (NavDictionary, DictionaryPage) }) { if(p==page){button.SetResourceReference(Control.BackgroundProperty,"NavSelected");button.SetResourceReference(Control.ForegroundProperty,"Accent");button.FontWeight=FontWeights.SemiBold;}else{button.Background=System.Windows.Media.Brushes.Transparent;button.SetResourceReference(Control.ForegroundProperty,"Ink");button.FontWeight=FontWeights.Normal;} } }
@@ -107,7 +112,7 @@ public partial class MainWindow : Window
     {
         if (busy || recording != null) return;
         if (id == "tinyasr" ? !ModelFiles.Available : AdditionalModels.Find(id) is not { } spec || !AdditionalModels.IsInstalled(spec)) return;
-        TinyAsr.ClearCache(); settings.ModelId = id; settings.Save(); RefreshModel();
+        TinyAsr.ClearCache(); BatchRecognizer.ClearCache(); settings.ModelId = id; settings.Save(); RefreshModel();
     }
     private void SelectTiny(object s, RoutedEventArgs e) => SelectModel("tinyasr");
     private async Task DownloadAdditional(BatchModelSpec spec)
@@ -147,6 +152,64 @@ public partial class MainWindow : Window
         settings.Save();
     }
     private void EffectSliderChanged(object s,RoutedPropertyChangedEventArgs<double> e) { if(loaded)SaveSettings(s,e); }
+
+    // A demonstration of the chosen effect: the dictation panel appears and a short
+    // phrase flies, word by word, into the preview line, as it would into a text field.
+    // It uses the choices on screen, so an effect can be tried before it is saved.
+    private static readonly string[] DemoWords = { "Слова", "оживают", "прямо", "на", "экране" };
+    private const int DemoLead = 350, DemoGap = 330, DemoFlight = 480, DemoRest = 700;
+    private readonly System.Windows.Threading.DispatcherTimer demoClock = new() { Interval = TimeSpan.FromMilliseconds(33) };
+    private bool demoRunning; private int demoWord; private long demoStarted; private string demoEffect = "";
+    private void PreviewEffect(object s, RoutedEventArgs e)
+    {
+        if (demoRunning || busy || recording != null) return;
+        demoEffect = (EffectChoice.SelectedItem as ComboBoxItem)?.Tag as string ?? "Lightning";
+        EffectPreviewText.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
+        if (demoEffect == "None") { EffectPreviewText.Text = "Эффект отключён: выберите его в списке выше."; return; }
+        if (!SystemParameters.ClientAreaAnimation) { EffectPreviewText.Text = "Анимации отключены в параметрах Windows."; return; }
+        demoRunning = true; demoWord = 0; demoStarted = Environment.TickCount64;
+        EffectPreviewButton.IsEnabled = false; EffectPreviewText.Text = ""; EffectPreviewText.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
+        overlay.Begin(PositionChoice.SelectedIndex == 1, IndicatorChoice.SelectedIndex != 0, IndicatorChoice.SelectedIndex != 1);
+        demoClock.Start();
+    }
+    private void DemoTick()
+    {
+        // A real dictation takes the panel over at once.
+        if (busy || recording != null) { StopDemo(!global); return; }
+        long t = Environment.TickCount64 - demoStarted;
+        // The meter moves as if someone were speaking; the panel shows the words heard so far.
+        int heard = t < DemoLead - 200 ? 0 : (int)Math.Min(DemoWords.Length, (t - (DemoLead - 200)) / DemoGap + 1);
+        overlay.Update(string.Join(" ", DemoWords.Take(heard)), (float)(.11 + .08 * Math.Sin(t / 90.0) + .05 * Math.Sin(t / 37.0)));
+        while (demoWord < DemoWords.Length && t >= DemoLead + demoWord * DemoGap)
+        {
+            if (DemoDestination(demoWord) is Point destination)
+                overlay.Flight(DemoWords[demoWord], destination, demoEffect, OpacitySlider.Value, ScaleSlider.Value);
+            demoWord++;
+        }
+        // A word appears in the line when its flight arrives.
+        int landed = t < DemoLead + DemoFlight ? 0 : (int)Math.Min(DemoWords.Length, (t - DemoLead - DemoFlight) / DemoGap + 1);
+        string shown = string.Join(" ", DemoWords.Take(landed));
+        if (EffectPreviewText.Text != shown) EffectPreviewText.Text = shown;
+        if (t > DemoLead + (DemoWords.Length - 1) * DemoGap + DemoFlight + DemoRest) StopDemo(true);
+    }
+    private void StopDemo(bool closePanel)
+    {
+        demoClock.Stop(); demoRunning = false; EffectPreviewButton.IsEnabled = true;
+        if (closePanel) overlay.End();
+    }
+    // Where the middle of a word will sit in the preview line, in screen pixels.
+    private Point? DemoDestination(int index)
+    {
+        try
+        {
+            double dip = System.Windows.Media.VisualTreeHelper.GetDpi(EffectPreviewText).PixelsPerDip;
+            var face = new System.Windows.Media.Typeface(EffectPreviewText.FontFamily, EffectPreviewText.FontStyle, EffectPreviewText.FontWeight, EffectPreviewText.FontStretch);
+            double Width(string text) => new System.Windows.Media.FormattedText(text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, face, EffectPreviewText.FontSize, System.Windows.Media.Brushes.Black, dip).WidthIncludingTrailingWhitespace;
+            double x = Width(string.Concat(DemoWords.Take(index).Select(word => word + " "))) + Width(DemoWords[index]) / 2;
+            return EffectPreviewText.PointToScreen(new Point(Math.Min(x, Math.Max(1, EffectPreviewText.ActualWidth - 4)), Math.Max(1, EffectPreviewText.ActualHeight / 2)));
+        }
+        catch (InvalidOperationException) { return null; }
+    }
     private void RefreshInsertionDescription() { if (InsertionDescription != null) InsertionDescription.Text = settings.InsertAfterDictation ? "Текст вставляется после завершения диктовки" : "Слова появляются по мере речи"; }
     private void InsertionModeChanged(object s, SelectionChangedEventArgs e)
     {
@@ -164,7 +227,7 @@ public partial class MainWindow : Window
         settings.OverlayAtTop = TopPanel.IsChecked == true; settings.ShowTranscript = ShowPreview.IsChecked == true; settings.ShowWave = ShowWave.IsChecked == true;
         settings.Effect = (EffectChoice.SelectedItem as ComboBoxItem)?.Tag as string ?? "Lightning";
         settings.EffectOpacity = OpacitySlider.Value; settings.EffectScale = ScaleSlider.Value;
-        settings.ShowTaskbar = TaskbarToggle.IsChecked == true; ShowInTaskbar = settings.ShowTaskbar;
+        settings.ShowTaskbar = TaskbarToggle.IsChecked == true; ShowInTaskbar = settings.ShowTaskbar; settings.AutoUpdateCheck = AutoUpdateToggle.IsChecked == true;
         try { if (settings.LaunchAtLogin != (LoginToggle.IsChecked == true)) settings.SetLaunchAtLogin(LoginToggle.IsChecked == true); settings.Save(); }
         catch (Exception ex) { HotkeyStatus.Text = ex.Message; }
     }
@@ -178,7 +241,7 @@ public partial class MainWindow : Window
             if(busy||recording!=null){HoldMode.IsChecked=previous;HotkeyStatus.Text="Сначала завершите диктовку.";return;}
             settings.PushToTalk=desired;
             if(!ConfigureHotkey()){settings.PushToTalk=previous;HoldMode.IsChecked=previous;return;}
-            settings.Save();HotkeyStatus.Text=desired?"Режим удержания сохранён.":"Режим переключателя сохранён.";RefreshShortcutHint();
+            settings.Save();HotkeyStatus.Text=(desired?"Режим удержания сохранён.":"Режим переключателя сохранён.")+HoldStreamingNote();RefreshShortcutHint();
         }catch(Exception ex){settings.PushToTalk=previous;HoldMode.IsChecked=previous;ConfigureHotkey();HotkeyStatus.Text=ex.Message;}
         finally{ToggleMode.IsChecked=!settings.PushToTalk;changingHold=false;}
     }
@@ -216,8 +279,12 @@ public partial class MainWindow : Window
     {
         if (hotkey == null || !GlobalHotkey.TryParse(candidate, out var mods, out var vk)) { HotkeyStatus.Text = "Некорректное сочетание."; return; }
         if (!hotkey.Configure(mods, vk, hold)) { HotkeyStatus.Text = hotkey.LastError; return; }
-        settings.Hotkey = candidate; settings.PushToTalk = hold; HotkeyText.Text = candidate; HoldMode.IsChecked = hold; ToggleMode.IsChecked = !hold; settings.Save(); HotkeyStatus.Text = "Сочетание сохранено."; RefreshShortcutHint(); NavSettings.Focus();
+        settings.Hotkey = candidate; settings.PushToTalk = hold; HotkeyText.Text = candidate; HoldMode.IsChecked = hold; ToggleMode.IsChecked = !hold; settings.Save(); HotkeyStatus.Text = "Сочетание сохранено." + HoldStreamingNote(); RefreshShortcutHint(); NavSettings.Focus();
     }
+    // While a modifier is physically held, typed characters would be taken for shortcuts,
+    // so live words wait for the release. The dedicated right Ctrl and F-keys have no such limit.
+    private string HoldStreamingNote() => settings.PushToTalk && GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk) && (mods != 0 || vk is >= 0xA0 and <= 0xA5 && vk != 0xA3)
+        ? " С этой клавишей в браузерах слова появятся после отпускания. Для потокового ввода при удержании выберите правый Ctrl или F-клавишу." : "";
     private bool ConfigureHotkey()
     {
         if (hotkey == null || !GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk)) { HotkeyStatus.Text = "Некорректное сочетание."; return false; }
@@ -235,12 +302,13 @@ public partial class MainWindow : Window
     {
         if(updateBusy)return;
         if (settings.ModelId == "tinyasr" ? !ModelFiles.Available : AdditionalModels.Find(settings.ModelId) is not { } selected || !AdditionalModels.IsInstalled(selected)) { Status.Text = "Скачайте выбранную модель."; return; }
-        if (system && DesktopTarget.SecureFocused()) { Status.Text = "Диктовка недоступна в поле пароля."; return; }
-        busy = true; global = system; stopPending = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; lastPreview = ""; latestStable=""; latestCommitted=""; liveRevision.Reset(); previewChangedAt=Environment.TickCount64;
-        originalWindow = system ? DesktopTarget.ForegroundWindow() : 0; target = null; fallbackTarget = null; RecordButton.IsEnabled = false; Result.Clear(); Status.Text = "Загрузка модели…";
-        if (system) overlay.Begin(settings.OverlayAtTop, settings.ShowTranscript, settings.ShowWave);
+        busy = true; global = system; stopPending = false; cancelRequested = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; lastPreview = ""; latestStable=""; latestCommitted=""; liveRevision.Reset(); previewChangedAt=Environment.TickCount64;
+        originalWindow = system ? DesktopTarget.ForegroundWindow() : 0; target = null; fallbackTarget = null; RecordButton.IsEnabled = false;
         try
         {
+            if (system && await SecureFocusedAsync()) { Status.Text = "Диктовка недоступна в поле пароля."; global = false; return; }
+            Result.Clear(); Status.Text = "Загрузка модели…";
+            if (system) overlay.Begin(settings.OverlayAtTop, settings.ShowTranscript, settings.ShowWave);
             var captureTask = system ? Task.Run(() => { var verified = DesktopTarget.ForegroundWindow() == originalWindow ? DesktopTarget.Capture() : null; return (Verified: verified, Fallback: verified == null ? DesktopTarget.PasteFallback.Capture(originalWindow) : null); }) : Task.FromResult<(DesktopTarget? Verified, DesktopTarget.PasteFallback? Fallback)>((null, null));
             var candidate = new Recording(); recording = candidate; elapsed.Restart();
             candidate.Failed += () => Dispatcher.BeginInvoke(new Action(() => { if (!ReferenceEquals(recording, candidate)) return; if (busy) stopPending = true; else _ = End(); }));
@@ -251,6 +319,20 @@ public partial class MainWindow : Window
         finally { busy = false; RecordButton.IsEnabled = true; }
         if (stopPending && recording != null) await End();
     }
+    // The focused element belongs to another application, so it is inspected off the
+    // interface thread. An application that does not answer in time is left to the
+    // capture checks, which reject password fields as well.
+    private static async Task<bool> SecureFocusedAsync()
+    {
+        var check = Task.Run(DesktopTarget.SecureFocused);
+        return await Task.WhenAny(check, Task.Delay(300)) == check && check.Result;
+    }
+    private static string RecoveryNotice(RecoveryKind kind) => kind switch
+    {
+        RecoveryKind.Remainder => "Вставлено частично · остаток в буфере · Ctrl+V",
+        RecoveryKind.Replace => "Вставлено частично · полный текст в буфере",
+        _ => "Текст скопирован · Ctrl+V"
+    };
     private void DrainPreview() { var frame = Interlocked.Exchange(ref pendingPreview, null); if (frame != null && ReferenceEquals(recording, frame.Source)) UpdatePreview(frame.Text, frame.Stable, frame.Committed, recording.LatestLevel); else if (recording != null && !stopPending) { Meter.Value = recording.LatestLevel; if (global) overlay.Update(lastPreview, recording.LatestLevel); TryLiveDelivery(); } }
     private void UpdatePreview(string preview, string stable, string committed, float level)
     {
@@ -305,10 +387,12 @@ public partial class MainWindow : Window
         if (busy || recording == null) return;
         busy = true; RecordButton.IsEnabled = false; Status.Text = "Обработка…";if(global)overlay.Processing();
         var active = recording; var wasGlobal = global; bool recovered = false, compatibilityPasted = false;
-        string final = "", message = "Готово";
+        string final = "", message = "Готово", notice = "";
         try
         {
-            final = settings.ApplyDictionary(await active.StopAsync());
+            var transcript = await active.StopAsync();
+            // A shortcut that merely shared the dictation key leaves no text behind.
+            final = cancelRequested ? "" : settings.ApplyDictionary(transcript);
               if (!string.IsNullOrWhiteSpace(final) && settings.KeepHistory)
               {
                   try { HistorySearch.Add(history, final, DateTimeOffset.Now); LocalHistory.Save(history); RefreshHistory(); }
@@ -337,7 +421,13 @@ public partial class MainWindow : Window
                             message = "\u041f\u043e\u043f\u044b\u0442\u043a\u0430 \u0432\u0441\u0442\u0430\u0432\u043a\u0438, \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0442\u0435\u043a\u0441\u0442";
                         }
                     }
-                    if (!compatibilityPasted && (deliveryFailed || target == null || delivered != final)) { DeliveryLog.Write("delivery:clipboard-recovery"); try { Clipboard.SetText(final); recovered = true; message = "Текст скопирован · Ctrl+V"; } catch { message = "Текст сохранён в окне диктовки; буфер недоступен."; } }
+                    if (!compatibilityPasted && delivered != final)
+                    {
+                        // Offer only what is missing from the field. After an unconfirmed write the field is unknown, so offer everything.
+                        var (clip, kind) = target?.HasUnconfirmedWrite == true ? (final, RecoveryKind.Replace) : TranscriptDelivery.Recovery(delivered, final);
+                        DeliveryLog.Write("delivery:clipboard-recovery kind=" + kind);
+                        try { Clipboard.SetText(clip); recovered = true; message = notice = RecoveryNotice(kind); } catch { message = "Текст сохранён в окне диктовки; буфер недоступен."; }
+                    }
                 }
                 try
                 {
@@ -350,19 +440,26 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             await deliveryTask; DrainPreview(); message = ex.GetBaseException().Message;
-            if (!string.IsNullOrWhiteSpace(lastPreview)) { Result.Text = lastPreview; if (wasGlobal && delivered != lastPreview) { try { Clipboard.SetText(lastPreview); recovered = true; message += " · Текст скопирован"; } catch { message += " · Текст в окне диктовки"; } } }
+            if (!string.IsNullOrWhiteSpace(lastPreview)) { Result.Text = lastPreview; if (wasGlobal && !cancelRequested && delivered != lastPreview) { var (clip, kind) = TranscriptDelivery.Recovery(delivered, lastPreview); try { Clipboard.SetText(clip); recovered = true; notice = RecoveryNotice(kind); message += " · " + notice; } catch { message += " · Текст в окне диктовки"; } } }
         }
         finally
         {
             recording = null; Interlocked.Exchange(ref pendingPreview, null); RecordButton.Content = "♩  Начать запись"; Meter.Visibility=Visibility.Collapsed; CopyResultButton.IsEnabled=!string.IsNullOrWhiteSpace(Result.Text); RecordButton.IsEnabled = true; busy = false; Status.Text = message;
-            if (wasGlobal) overlay.End(recovered ? "Текст скопирован · Ctrl+V" : message == "Готово" ? null : message); global = false; target = null; fallbackTarget = null;
+            if (wasGlobal) overlay.End(recovered ? notice : message == "Готово" ? null : message); global = false; target = null; fallbackTarget = null;
         }
     }
-    private void CopyResult(object s, RoutedEventArgs e) { if (!string.IsNullOrWhiteSpace(Result.Text)) Clipboard.SetText(Result.Text); }
-    private void CopyHistory(object s, RoutedEventArgs e) { if (HistoryList.SelectedItem is HistoryItem item) Clipboard.SetText(item.Text); }
+    private void CopyResult(object s, RoutedEventArgs e) { if (!string.IsNullOrWhiteSpace(Result.Text)) CopyText(Result.Text); }
+    private void CopyHistory(object s, RoutedEventArgs e) { if (HistoryList.SelectedItem is HistoryItem item) CopyText(item.Text); }
+    // Another application can hold the clipboard open; that must not end SparkSay.
+    private void CopyText(string text) { try { Clipboard.SetText(text); } catch (Exception ex) when (ex is ExternalException or InvalidOperationException) { Status.Text = "Буфер обмена занят другим приложением. Повторите."; } }
+    internal void ReportError(string message) { Status.Text = message; }
     private void DeleteHistory(object s, RoutedEventArgs e) { if (HistoryList.SelectedItem is HistoryItem item) { try { history.Remove(item); LocalHistory.Save(history); RefreshHistory(); } catch (Exception ex) { Status.Text = ex.Message; RefreshHistory(); } } }
     private void ClearHistory(object s, RoutedEventArgs e) { if (MessageBox.Show("Очистить историю?", "SparkSay", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { try { LocalHistory.Clear(); history.Clear(); RefreshHistory(); } catch (Exception ex) { Status.Text = ex.Message; } } }
     private bool updateBusy;
+    private UpdateService? offeredBy; private CheckedUpdate? offered; private string dismissedVersion = "";
+    private readonly System.Windows.Threading.DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(24) };
+
+    // The button in the settings: look now and say what was found.
     private async void CheckUpdates(object s,RoutedEventArgs e){
         if(updateBusy||busy||recording!=null)return;
         updateBusy=true;UpdateButton.IsEnabled=false;UpdateState.Text="Проверка подписанного канала…";
@@ -371,14 +468,70 @@ public partial class MainWindow : Window
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var next=await service.CheckAsync(timeout.Token);
             if(next==null){UpdateState.Text="Установлена актуальная версия";return;}
-            if(MessageBox.Show("Доступна версия "+next.Manifest.Version+". Скачать проверенный пакет?","SparkSay",MessageBoxButton.YesNo)!=MessageBoxResult.Yes){UpdateState.Text="Доступна "+next.Manifest.Version;return;}
-            using var downloadTimeout=new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            var file=await service.DownloadAsync(next,Path.Combine(ModelFiles.Root,"Updates"),downloadTimeout.Token);
-            UpdateState.Text="Подпись и контрольная сумма проверены";
-            if(MessageBox.Show("Установить обновление и перезапустить SparkSay?","SparkSay",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
-            var exe=await UpdateInstall.StageAsync(service,next,file,downloadTimeout.Token);
-            var start=new ProcessStartInfo(exe){UseShellExecute=false};start.ArgumentList.Add("--wait-old");start.ArgumentList.Add(Environment.ProcessId.ToString());Process.Start(start);exitRequested=true;Close();
-        }catch(Exception){UpdateState.Text="Канал Windows пока недоступен или подпись не подтверждена.";}
+            dismissedVersion="";OfferUpdate(service,next);
+        }catch(Exception ex){DeliveryLog.Write("update:failed "+ex.GetType().Name);UpdateState.Text=UpdateFailure(ex);}
         finally{UpdateButton.IsEnabled=true;updateBusy=false;}
     }
+
+    // Quietly look for a newer version shortly after start, then once a day while
+    // SparkSay stays in the tray. Nobody asked, so a failure is not reported.
+    private async Task LookForUpdate()
+    {
+        if (!settings.AutoUpdateCheck || updateBusy || offered != null) return;
+        try
+        {
+            var service = WindowsUpdateConfiguration.Create();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var next = await service.CheckAsync(timeout.Token);
+            if (next != null && next.Manifest.Version != dismissedVersion && offered == null) OfferUpdate(service, next);
+        }
+        catch (Exception ex) { DeliveryLog.Write("update:check-failed " + ex.GetType().Name); }
+    }
+
+    // A small card in the sidebar: it takes no focus and blocks nothing.
+    private void OfferUpdate(UpdateService service, CheckedUpdate next)
+    {
+        offeredBy = service; offered = next;
+        UpdateBannerText.Text = "Доступна версия " + next.Manifest.Version;
+        UpdateBannerNote.Text = "Загрузка и перезапуск займут около минуты.";
+        UpdateBannerInstall.IsEnabled = true; UpdateBanner.Visibility = Visibility.Visible;
+        UpdateState.Text = "Доступна версия " + next.Manifest.Version;
+    }
+
+    private void DismissUpdate(object s, RoutedEventArgs e)
+    {
+        // Not now: the card comes back at the next start.
+        dismissedVersion = offered?.Manifest.Version ?? ""; offered = null; offeredBy = null;
+        UpdateBanner.Visibility = Visibility.Collapsed;
+    }
+
+    // Download, verify, unpack beside the running copy and restart into the new version.
+    private async void InstallOfferedUpdate(object s, RoutedEventArgs e)
+    {
+        if (offered is not { } next || offeredBy is not { } service || updateBusy) return;
+        if (busy || recording != null) { UpdateBannerNote.Text = "Сначала завершите диктовку или загрузку."; return; }
+        updateBusy = true; UpdateButton.IsEnabled = false; UpdateBannerInstall.IsEnabled = false;
+        string? file = null;
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            UpdateBannerNote.Text = "Загрузка…";
+            file = await service.DownloadAsync(next, Path.Combine(ModelFiles.Root, "Updates"), limit.Token);
+            UpdateBannerNote.Text = "Подпись проверена. Установка…";
+            var exe = await UpdateInstall.StageAsync(service, next, file, limit.Token);
+            var start = new ProcessStartInfo(exe) { UseShellExecute = false }; start.ArgumentList.Add("--wait-old"); start.ArgumentList.Add(Environment.ProcessId.ToString());
+            Process.Start(start); exitRequested = true; Close();
+        }
+        catch (Exception ex) { DeliveryLog.Write("update:failed " + ex.GetType().Name); UpdateBannerNote.Text = UpdateFailure(ex); }
+        finally
+        {
+            // The downloaded package is needed only until it is staged.
+            if (file != null) { try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+            UpdateButton.IsEnabled = true; UpdateBannerInstall.IsEnabled = true; updateBusy = false;
+        }
+    }
+    private static string UpdateFailure(Exception ex)=>ex switch{
+        System.Net.Http.HttpRequestException or OperationCanceledException=>"Сервер обновлений недоступен. Проверьте подключение и повторите.",
+        System.Security.Cryptography.CryptographicException or InvalidDataException=>"Обновление не прошло проверку подписи или целостности.",
+        _=>"Не удалось установить обновление: "+ex.Message};
 }

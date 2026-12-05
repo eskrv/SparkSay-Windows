@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><RuntimeIdentifier>win-x64</RuntimeIdentifier><PlatformTarget>x64</PlatformTarget><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile></PropertyGroup>
+  <Import Project="..\..\app\AdditionalModels.props" />
+  <ItemGroup><Compile Include="..\..\app\AdditionalModels.cs" Link="AdditionalModels.cs" /><Compile Include="..\..\app\BatchRecognizer.cs" Link="BatchRecognizer.cs" /></ItemGroup>
+</Project>

@@ -17,7 +17,11 @@ internal static class UpdateInstall
         var verified=service.VerifyManifest(checkedUpdate.ManifestBytes,checkedUpdate.Signature,DateTimeOffset.UtcNow)??throw new InvalidDataException("Нет новой версии.");
         var root=Path.GetFullPath(rootOverride??Root);Directory.CreateDirectory(root);
         if(File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))throw new IOException("Некорректная папка обновлений.");
-        var final=Path.Combine(root,verified.Version);if(Directory.Exists(final))throw new IOException("Версия уже подготовлена.");
+        var final=Path.Combine(root,verified.Version);
+        // A folder left by an attempt that never started is replaced. The version is
+        // newer than the running one, so it cannot be the executable in use.
+        if(File.Exists(final))throw new IOException("Некорректная папка версии.");
+        if(Directory.Exists(final)){if(File.GetAttributes(final).HasFlag(FileAttributes.ReparsePoint))throw new IOException("Некорректная папка версии.");Directory.Delete(final,true);}
         var stage=Path.Combine(root,".stage-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(stage);
         try{
             using var source=new FileStream(package,FileMode.Open,FileAccess.Read,FileShare.Read);
@@ -60,10 +64,34 @@ internal static class UpdateInstall
         int i=Array.IndexOf(args,"--wait-old");if(i<0||i+1>=args.Length||!int.TryParse(args[i+1],out int pid))return false;
         var exe=Path.GetFullPath(Environment.ProcessPath??"");var expected=Path.GetFullPath(Path.Combine(Root,CurrentVersion.ToString(),"SparkSay.exe"));
         if(!string.Equals(exe,expected,StringComparison.OrdinalIgnoreCase))return false;
-        try{using var old=Process.GetProcessById(pid);if(!old.WaitForExit(15000))throw new IOException("Предыдущая версия не закрылась.");}catch(ArgumentException){}
+        // If the previous version is still running, do not activate: the single-instance
+        // check then hands control back to it, and the staged folder is reused next time.
+        try{using var old=Process.GetProcessById(pid);if(!old.WaitForExit(15000))return false;}catch(ArgumentException){}
         return true;
     }
     internal static void Activate(){
         Directory.CreateDirectory(Root);var path=Marker+"."+Guid.NewGuid().ToString("N")+".tmp";File.WriteAllText(path,CurrentVersion.ToString());File.Move(path,Marker,true);
+    }
+    // Remove versions older than the running one and abandoned staging folders.
+    // Anything else in the folder is left alone.
+    internal static void PruneOldVersions(string? rootOverride=null,Version? current=null){
+        var root=Path.GetFullPath(rootOverride??Root);current??=CurrentVersion;
+        if(!Directory.Exists(root)||File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))return;
+        foreach(var directory in Directory.EnumerateDirectories(root).ToArray()){
+            try{
+                if(File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))continue;
+                var name=Path.GetFileName(directory);
+                bool stage=name.StartsWith(".stage-",StringComparison.Ordinal)&&Guid.TryParseExact(name[7..],"N",out _);
+                bool older=Version.TryParse(name,out var version)&&version.Revision<0&&version.Build>=0&&version<current;
+                if(stage||older)Directory.Delete(directory,true);
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
+    // Downloaded packages are only needed until they are staged.
+    internal static void DeletePackages(string directory){
+        try{
+            if(!Directory.Exists(directory)||File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))return;
+            foreach(var file in Directory.EnumerateFiles(directory,"SparkSay-*.zip*").ToArray()){try{File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}}
+        }catch(IOException){}catch(UnauthorizedAccessException){}
     }
 }

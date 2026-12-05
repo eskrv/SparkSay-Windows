@@ -65,21 +65,32 @@ internal interface IHotkeyPlatform
     bool Register(int id, HotkeyChord chord);
     bool Unregister(int id);
     bool IsDown(int vk);
+    // True while any key or mouse button other than `key` itself is down.
+    bool AnyOtherKeyDown(int key);
 }
 
-// Only one registered chord at a time. Standalone Right Alt is opt-in and polls
+// Only one registered chord at a time. A standalone modifier is opt-in and polls
 // its own high-order key-state bit; no general keyboard hook or keyboard log.
-internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
+// While that modifier is down, other keys are checked only as "is anything else
+// down", so that a shortcut such as Ctrl+C is not taken for a dictation.
+internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clock = null) : IDisposable
 {
     private const int FirstId = 7549, MaxId = 0xBFFF;
+    // A lone modifier toggles on a tap no longer than TapLimit. A hold is dropped
+    // when another key joins it within ChordWindow milliseconds.
+    private const long TapLimit = 600, ChordWindow = 700;
+    private readonly Func<long> now = clock ?? (() => Environment.TickCount64);
     private int nextId = FirstId;
     private int? activeId;
     private HotkeyChord? active;
     private bool holdMode, held, armed, disposed; private bool dedicated;
+    private bool tapping; private long pressedAt;
     internal string LastError { get; private set; } = "";
     internal bool ShouldPoll => !disposed && !dedicated && (held || active?.IsStandaloneModifier == true);
     internal event Action? Pressed;
     internal event Action? Released;
+    // The hold that just started belongs to a shortcut; discard its dictation.
+    internal event Action? Cancelled;
 
     internal bool Configure(HotkeyChord chord, bool pushToTalk)
     {
@@ -92,7 +103,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
         if (held) return Fail("Сначала отпустите горячую клавишу.");
         if (active == chord)
         {
-            holdMode = pushToTalk; if(chord.IsStandaloneModifier)armed=!platform.IsDown((int)chord.Key);
+            holdMode = pushToTalk; tapping = false; if(chord.IsStandaloneModifier)armed=!platform.IsDown((int)chord.Key);
             return true;
         }
 
@@ -114,6 +125,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
         active = chord;
         activeId = newId;
         holdMode = pushToTalk;
+        tapping = false;
         armed = !chord.IsStandaloneModifier || !platform.IsDown((int)chord.Key);
         return true;
     }
@@ -134,7 +146,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
         return true;
     }
 
-    internal void SetDedicated(bool enabled) { dedicated = enabled; held = false; armed = true; }
+    internal void SetDedicated(bool enabled) { dedicated = enabled; held = false; tapping = false; armed = true; }
     internal void DedicatedEdge(bool down)
     {
         if(disposed || !dedicated || active is not HotkeyChord chord || !chord.IsStandaloneModifier) return;
@@ -144,6 +156,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
     internal void Tick()
     {
         if (disposed || dedicated || active is not HotkeyChord chord) return;
+        int key = (int)chord.Key;
         if (held)
         {
             if (!chord.IsDown(platform.IsDown))
@@ -152,17 +165,33 @@ internal sealed class HotkeyController(IHotkeyPlatform platform) : IDisposable
                 armed = true;
                 if (holdMode) Released?.Invoke();
             }
+            else if (chord.IsStandaloneModifier && holdMode && now() - pressedAt <= ChordWindow && platform.AnyOtherKeyDown(key))
+            {
+                // The modifier turned out to be part of a shortcut; wait for its release.
+                held = false;
+                armed = false;
+                Cancelled?.Invoke();
+            }
         }
         else if (chord.IsStandaloneModifier)
         {
-            bool down = platform.IsDown((int)chord.Key);
-            if (!down) armed = true;
+            if (!platform.IsDown(key))
+            {
+                bool tapped = tapping && now() - pressedAt <= TapLimit;
+                tapping = false;
+                armed = true;
+                if (tapped) Pressed?.Invoke();
+            }
             else if (armed)
             {
                 armed = false;
-                held = true;
-                Pressed?.Invoke();
+                // Joining keys that are already down makes it a chord, not a dictation key.
+                if (platform.AnyOtherKeyDown(key)) return;
+                pressedAt = now();
+                if (holdMode) { held = true; Pressed?.Invoke(); }
+                else tapping = true;
             }
+            else if (tapping && platform.AnyOtherKeyDown(key)) tapping = false;
         }
     }
 
@@ -187,6 +216,7 @@ internal sealed class GlobalHotkey : IDisposable
 
     internal event Action? Pressed;
     internal event Action? Released;
+    internal event Action? Cancelled;
     internal string LastError => string.IsNullOrEmpty(setupError) ? controller.LastError : setupError;
 
     internal GlobalHotkey(HwndSource source)
@@ -199,6 +229,7 @@ internal sealed class GlobalHotkey : IDisposable
         controller = new HotkeyController(new Win32HotkeyPlatform(source.Handle));
         controller.Pressed += () => Pressed?.Invoke();
         controller.Released += () => Released?.Invoke();
+        controller.Cancelled += () => Cancelled?.Invoke();
         timer.Tick += (_, _) => { controller.Tick(); RefreshTimer(); };
         source.AddHook(Hook);
     }
@@ -273,6 +304,21 @@ internal sealed class GlobalHotkey : IDisposable
             RegisterHotKey(hwnd, id, chord.Modifiers | ModNoRepeat, chord.Key);
         public bool Unregister(int id) => UnregisterHotKey(hwnd, id);
         public bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+        public bool AnyOtherKeyDown(int key)
+        {
+            // The generic virtual key mirrors its left and right variants.
+            int generic = key is 0xA0 or 0xA1 ? 0x10 : key is 0xA2 or 0xA3 ? 0x11 : key is 0xA4 or 0xA5 ? 0x12 : 0;
+            for (int vk = 1; vk < 0xFF; vk++)
+            {
+                if (vk == key || vk == generic) continue;
+                // AltGr arrives as right Alt together with a synthetic left Ctrl.
+                if (key == 0xA5 && vk is 0xA2 or 0x11) continue;
+                // Reserved codes, and VK_PACKET, which carries injected text rather than a key.
+                if (vk is 0x07 or 0x0A or 0x0B or 0x0E or 0x0F or 0xE7 or 0xE8) continue;
+                if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
+            }
+            return false;
+        }
     }
 }
 

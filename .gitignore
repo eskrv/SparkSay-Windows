@@ -15,3 +15,5 @@ release/
 *.wav
 *.lnk
 *.tmp
+verification/candidate-*/
+verification/release-build*/

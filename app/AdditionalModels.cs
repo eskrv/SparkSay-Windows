@@ -62,7 +62,18 @@ internal static class AdditionalModels
         model = Canonical(model);
         var dir = DirectoryFor(model, root);
         if (!IsInstalled(model, root)) throw new FileNotFoundException("Модель не загружена полностью. Скачайте её заново.");
-        try { foreach (var artifact in model.Artifacts) VerifyArtifact(Path.Combine(dir, artifact.FileName), artifact, token); return dir; } catch (InvalidDataException) { Damaged[dir] = 0; throw; }
+        try
+        {
+            foreach (var artifact in model.Artifacts)
+            {
+                var path = Path.Combine(dir, artifact.FileName);
+                // Hash each file once per run; hash it again only if its size or timestamp changes.
+                if (VerifiedFiles.IsCurrent(path)) continue;
+                VerifyArtifact(path, artifact, token); VerifiedFiles.Remember(path);
+            }
+            return dir;
+        }
+        catch (InvalidDataException) { Damaged[dir] = 0; VerifiedFiles.Forget(dir); throw; }
     }
     internal static void VerifyArtifact(string path, BatchArtifact artifact, CancellationToken token = default)
     {
@@ -101,6 +112,7 @@ internal static class AdditionalModels
                 completed += artifact.SizeBytes;
             }
             token.ThrowIfCancellationRequested();
+            BatchRecognizer.ClearCache(); VerifiedFiles.Forget(dir);
             if (Directory.Exists(dir)) { if (!Regular(dir, true)) throw new IOException("Некорректная папка модели"); backup = Path.Combine(root, ".previous-" + model.Id + "--" + Guid.NewGuid().ToString("N")); Directory.Move(dir, backup); }
             try { Directory.Move(stage, dir); stage = null; } catch { if (backup != null && !Directory.Exists(dir)) { Directory.Move(backup, dir); backup = null; } throw; }
             if (backup != null) { Directory.Delete(backup, true); backup = null; }
@@ -149,6 +161,26 @@ internal static class AdditionalModels
     {
         root ??= Root; var path = DirectoryFor(model, root);
         if (!downloadGate.Wait(0)) throw new InvalidOperationException("Дождитесь окончания загрузки");
-        try { if (Regular(root, true) && Regular(path, true)) Directory.Delete(path, true); else if (Directory.Exists(path) || File.Exists(path)) throw new IOException("Некорректная папка модели"); Damaged.TryRemove(path, out _); } finally { downloadGate.Release(); }
+        try { BatchRecognizer.ClearCache(); VerifiedFiles.Forget(path); if (Regular(root, true) && Regular(path, true)) Directory.Delete(path, true); else if (Directory.Exists(path) || File.Exists(path)) throw new IOException("Некорректная папка модели"); Damaged.TryRemove(path, out _); } finally { downloadGate.Release(); }
+    }
+}
+
+/// Files whose hash was already checked in this run. A file is trusted only
+/// while its size and modification time stay exactly as they were then.
+internal static class VerifiedFiles
+{
+    private static readonly ConcurrentDictionary<string, (long Length, DateTime Written)> Seen = new(StringComparer.OrdinalIgnoreCase);
+    private static (long Length, DateTime Written)? Stamp(string path)
+    {
+        try { var info = new FileInfo(path); return info.Exists ? (info.Length, info.LastWriteTimeUtc) : null; }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+    internal static bool IsCurrent(string path) => Stamp(path) is { } now && Seen.TryGetValue(Path.GetFullPath(path), out var then) && then == now;
+    internal static void Remember(string path) { if (Stamp(path) is { } now) Seen[Path.GetFullPath(path)] = now; }
+    internal static void Forget(string directory)
+    {
+        var prefix = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        foreach (var key in Seen.Keys) if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) Seen.TryRemove(key, out _);
     }
 }

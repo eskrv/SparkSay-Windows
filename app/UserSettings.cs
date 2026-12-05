@@ -25,6 +25,8 @@ internal sealed class UserSettings
     public double EffectScale { get; set; } = 1.0;
     public bool LaunchAtLogin { get; set; }
     public bool ShowTaskbar { get; set; } = true;
+    // Look for a newer version at start. Only the signed version file is fetched; nothing is sent.
+    public bool AutoUpdateCheck { get; set; } = true;
     public bool DarkTheme { get; set; } = true; public string Theme { get; set; } = "system";
     public List<ReplacementRule> Dictionary { get; set; } = new();
 

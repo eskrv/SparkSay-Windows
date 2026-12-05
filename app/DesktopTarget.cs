@@ -14,9 +14,37 @@ internal sealed class DesktopTarget
     private string expected;
     private int start, end;
     private bool hasWritten, writeUncertain; private string? pendingText, pendingExpected; private bool pendingPlaceholder; private bool pendingLongWrite; private readonly bool mayExposePlaceholder;
-    internal string Inserted { get; private set; } = ""; internal bool HasUnconfirmedWrite => writeUncertain;
+    // `written` is everything this target typed, including the separator in `lead`.
+    // `Inserted` is the dictation alone, as the caller knows it.
+    private string written = ""; private readonly string lead;
+    internal string Inserted => written.Length > lead.Length ? written[lead.Length..] : "";
+    internal bool HasUnconfirmedWrite => writeUncertain;
     private DesktopTarget(AutomationElement e, nint foreground, string original, int start, int end)
-    { element = e; this.foreground = foreground; baseline = original; expected = original; this.start = start; this.end = end; mayExposePlaceholder = IsRichEditor(e) && (original.TrimEnd('\r', '\n') == e.Current.Name || original.TrimEnd('\r', '\n') == e.Current.HelpText || original.TrimEnd('\r', '\n') == "Send a message" || original.TrimEnd('\r', '\n') == "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435"); }
+    {
+        element = e; this.foreground = foreground; baseline = original; expected = original; this.start = start; this.end = end; mayExposePlaceholder = IsRichEditor(e) && (original.TrimEnd('\r', '\n') == e.Current.Name || original.TrimEnd('\r', '\n') == e.Current.HelpText || original.TrimEnd('\r', '\n') == "Send a message" || original.TrimEnd('\r', '\n') == "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435");
+        // A placeholder is not real text, so nothing is continued there.
+        lead = mayExposePlaceholder ? "" : LeadingSeparator(original, start);
+    }
+    // One space separates a dictation from the text it continues. Nothing is added at
+    // the start, after whitespace, or after an opening or joining symbol.
+    internal static string LeadingSeparator(string original, int start)
+    {
+        if (start <= 0 || start > original.Length) return "";
+        char previous = original[start - 1];
+        if (char.IsLetterOrDigit(previous)) return " ";
+        // A straight quote closes a quotation only when it follows text.
+        if (previous is '"' or '\'') return start >= 2 && !char.IsWhiteSpace(original[start - 2]) ? " " : "";
+        return previous is '.' or ',' or '!' or '?' or ';' or ':' or '\u2026' or ')' or ']' or '}' or '\u00bb' or '\u201d' or '\u2019' or '%' ? " " : "";
+    }
+    // What must change in our own range to turn `written` into `text`: how many
+    // characters stay, what is typed after them, and whether the old tail goes.
+    internal static (int Keep, string Suffix, bool Replace) PlanChange(string written, string text)
+    {
+        if (text.StartsWith(written, StringComparison.Ordinal)) return (written.Length, text[written.Length..], false);
+        int common = 0; while (common < written.Length && common < text.Length && written[common] == text[common]) common++;
+        if (common > 0 && common < written.Length && char.IsLowSurrogate(written[common])) common--;
+        return (common, text[common..], true);
+    }
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     internal static nint ForegroundWindow() => GetForegroundWindow();
     internal static bool SecureFocused() { try { return AutomationElement.FocusedElement?.Current.IsPassword == true; } catch { return false; } }
@@ -129,9 +157,10 @@ internal sealed class DesktopTarget
         try
         {
             if (!Snapshot(out var t) || t == null || prefixLength < 0 || prefixLength > Inserted.Length) return result;
+            prefixLength = Math.Min(written.Length, prefixLength + lead.Length); // the caller counts without our separator
             bool hasCaret = TryCaret(out var caret);
             var deadline=Environment.TickCount64+100;
-            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(Inserted[prefixLength..], @"\S+").TakeLast(32))
+            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(written[prefixLength..], @"\S+").TakeLast(32))
             {
                 Point? destination=null;
                 if(Environment.TickCount64<deadline)
@@ -191,37 +220,50 @@ internal sealed class DesktopTarget
         {
             if(writeUncertain && !ReconcilePending())return false;
             return !writeUncertain && Snapshot(out var t) && t != null && GetRange(t, out int a, out int b)
-                && a == start + Inserted.Length && b == (hasWritten ? start + Inserted.Length : end);
+                && a == start + written.Length && b == (hasWritten ? start + written.Length : end);
         }
         catch { return false; }
     }
     internal bool Apply(string text, bool finalBatch = false)
     {
+        bool applied = false;
+        try { applied = ApplyCore(lead + text, finalBatch); }
+        catch { }
+        // A confirmed paste no longer needs the clipboard: give the user's content back.
+        finally { NativeText.FinishPaste(applied); }
+        return applied;
+    }
+    private bool ApplyCore(string text, bool finalBatch)
+    {
         try
         {
             if (writeUncertain && !ReconcilePending()) { DeliveryLog.Write("apply:previous-write-uncertain"); return false; }
-            if (text == Inserted && hasWritten) return true;
-            if (!Snapshot(out var t) || t == null || !GetRange(t, out int a, out int b) || a != start + Inserted.Length || b != (hasWritten ? start + Inserted.Length : end)) { DeliveryLog.Write("apply:selection-or-snapshot-changed"); return false; }
+            if (text == written && hasWritten) return true;
+            if (!Snapshot(out var t) || t == null || !GetRange(t, out int a, out int b) || a != start + written.Length || b != (hasWritten ? start + written.Length : end)) { DeliveryLog.Write("apply:selection-or-snapshot-changed"); return false; }
             // For corrections, replace only our own prior range; never rewrite the entire field.
-            string suffix = text; int writeStart = a, writeEnd = b;
+            string suffix = text; int writeStart = a, writeEnd = b; bool removal = false;
             if (ModifiersHeld() && !CanLiveWithModifiers()) { DeliveryLog.Write("apply:modifier-held"); return false; }
-            if (hasWritten && text.StartsWith(Inserted, StringComparison.Ordinal)) suffix = text[Inserted.Length..];
-            else if (hasWritten)
+            if (hasWritten)
             {
-                int common = 0; while(common < Inserted.Length && common < text.Length && Inserted[common] == text[common]) common++;
-                if(common>0 && common<Inserted.Length && char.IsLowSurrogate(Inserted[common]))common--;
-                writeStart = start + common; writeEnd = start + Inserted.Length; suffix = text[common..]; DeliveryLog.Write($"apply:correction-chars={writeEnd-writeStart}");
-                if (suffix.Length==0) return false;
-                if (ModifiersHeld()) return false;
-                if (!SelectCorrectionRange(t,writeStart,writeEnd))
-                    { DeliveryLog.Write("apply:correction-range-unavailable"); return false; }
-                if (!WaitForExactSelection(writeStart,writeEnd,out t) || t==null)
+                var (keep, rest, replace) = PlanChange(written, text);
+                suffix = rest;
+                if (replace)
                 {
-                    RestoreCorrectionCaret(writeStart,writeEnd);
-                    DeliveryLog.Write("apply:correction-selection-failed"); return false;
+                    // A shorter result only removes our own stale tail; the whole dictation is never removed.
+                    removal = rest.Length == 0;
+                    if (removal && text.Length <= lead.Length) return false;
+                    writeStart = start + keep; writeEnd = start + written.Length; DeliveryLog.Write($"apply:correction-chars={writeEnd-writeStart} removal={removal}");
+                    if (ModifiersHeld()) return false;
+                    if (!SelectCorrectionRange(t,writeStart,writeEnd))
+                        { DeliveryLog.Write("apply:correction-range-unavailable"); return false; }
+                    if (!WaitForExactSelection(writeStart,writeEnd,out t) || t==null)
+                    {
+                        RestoreCorrectionCaret(writeStart,writeEnd);
+                        DeliveryLog.Write("apply:correction-selection-failed"); return false;
+                    }
                 }
             }
-            if (suffix.Length == 0) return false; // preserve existing text if a correction removes everything
+            if (suffix.Length == 0 && !removal) return false;
             var next = baseline[..start] + text + baseline[end..];
             // Chromium exposes an empty contenteditable BR as a single newline that disappears when typing.
             // Accept only the exact expected text or that one placeholder removal on the first insertion.
@@ -234,16 +276,21 @@ internal sealed class DesktopTarget
                 writeUncertain = true; pendingText=text;pendingExpected=next;pendingPlaceholder=placeholder;pendingLongWrite=finalBatch || suffix.Length>80;
                 value.SetValue(next);
                 if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var tp) || tp is not TextPattern actual || actual.DocumentRange.GetText(50001) != next) return false;
-                expected = next; Inserted = text; hasWritten = true; writeUncertain = false;
+                expected = next; written = text; hasWritten = true; writeUncertain = false;
                 if (Snapshot(out var confirmed) && confirmed != null) SelectRange(confirmed,start+text.Length,start+text.Length); return true;
             }
             if (ForegroundWindow() != foreground || ModifiersHeld() || !Automation.Compare(AutomationElement.FocusedElement, element)) { if(hasWritten && writeStart!=writeEnd)RestoreCorrectionCaret(writeStart,writeEnd); DeliveryLog.Write("apply:pre-write-focus-changed"); return false; }
             writeUncertain = true; pendingText=text;pendingExpected=next;pendingPlaceholder=placeholder;pendingLongWrite=finalBatch || suffix.Length>80;
-            if (finalBatch)
+            if (removal)
+            {
+                // The stale tail is the verified selection; one Backspace removes exactly it.
+                if (!NativeText.Backspace()) { DeliveryLog.Write("apply:removal-not-sent"); return false; }
+            }
+            else if (finalBatch)
             {
                 // A finalized dictation uses one ordinary paste into the verified field.
                 // Do not replay a paste if the editor cannot confirm it.
-                if (!NativeText.PreparePaste(suffix,out uint clipboardSequence) ||
+                if (!NativeText.PreparePaste(suffix,out uint clipboardSequence,restorable:true) ||
                     !Snapshot(out t) || t==null || !GetRange(t,out a,out b) ||
                     a!=writeStart || b!=writeEnd || ModifiersHeld() ||
                     !NativeText.Paste(clipboardSequence))
@@ -265,25 +312,25 @@ internal sealed class DesktopTarget
                         GetRange(current,out int la,out int lb) && la==lb &&
                         TryReconcileMovedSeparator(baseline,start,end,text,observed,la))
                     {
-                        start=end=baseline.Length;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;
+                        start=end=baseline.Length;expected=observed;written=text;hasWritten=true;writeUncertain=false;
                         pendingText=pendingExpected=null;DeliveryLog.Write("apply:moved-separator-reconciled");return true;
                     }
                     if (!placeholder && IsRichEditor(element) &&
                         GetRange(current,out int sa,out int sb) && sa==sb &&
                         TryReconcileTrailingSeparator(baseline,start,end,text,observed,sa,out var adjustedBaseline))
                     {
-                        baseline=adjustedBaseline;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;
+                        baseline=adjustedBaseline;expected=observed;written=text;hasWritten=true;writeUncertain=false;
                         pendingText=pendingExpected=null;DeliveryLog.Write("apply:trailing-separator-reconciled");return true;
                     }
                     if (Equivalent(observed, next) || (placeholder && Equivalent(observed,text) && GetRange(current,out int ca,out int cb) && ca==text.Length && cb==ca))
                     {
                         if (placeholder && Equivalent(observed,text) && GetRange(current,out int pa,out int pb) && pa==text.Length && pb==pa) { baseline = ""; start = end = 0; }
-                        expected = observed; Inserted = text; hasWritten = true; writeUncertain = false; DeliveryLog.Write("apply:verified"); return true;
+                        expected = observed; written = text; hasWritten = true; writeUncertain = false; DeliveryLog.Write("apply:verified"); return true;
                     }
                 }
                 Thread.Sleep(35);
             } while(Environment.TickCount64 < confirmationDeadline);
-            DeliveryLog.Write("apply:confirmation-timeout"); if(!ReconcilePending()){LogConfirmationShape();return false;}return Inserted==text;
+            DeliveryLog.Write("apply:confirmation-timeout"); if(!ReconcilePending()){LogConfirmationShape();return false;}return written==text;
         }
         catch { return false; }
     }
@@ -298,7 +345,7 @@ internal sealed class DesktopTarget
             GetRange(t,out int la,out int lb) && la==lb &&
             TryReconcileMovedSeparator(baseline,start,end,pendingText,observed,la))
         {
-            start=end=baseline.Length;expected=observed;Inserted=pendingText;hasWritten=true;writeUncertain=false;
+            start=end=baseline.Length;expected=observed;written=pendingText;hasWritten=true;writeUncertain=false;
             pendingText=pendingExpected=null;DeliveryLog.Write("apply:moved-separator-reconciled");return true;
         }
         bool removedPlaceholder=pendingPlaceholder&&Equivalent(observed,pendingText)&&GetRange(t,out int ca,out int cb)&&ca==pendingText.Length&&cb==ca;
@@ -306,7 +353,7 @@ internal sealed class DesktopTarget
         if(removedPlaceholder||Equivalent(observed,pendingExpected))
         {
             if(removedPlaceholder){baseline="";start=end=0;}
-            expected=observed;Inserted=pendingText;hasWritten=true;writeUncertain=false;
+            expected=observed;written=pendingText;hasWritten=true;writeUncertain=false;
             pendingText=pendingExpected=null;DeliveryLog.Write("apply:reconciled");return true;
         }
         // Rich editors may discard their single trailing structural separator
@@ -316,7 +363,7 @@ internal sealed class DesktopTarget
             GetRange(t,out int ea,out int eb) && ea==eb &&
             TryReconcileTrailingSeparator(baseline,start,end,pendingText,observed,ea,out var actualBaseline))
         {
-            baseline=actualBaseline; expected=observed; Inserted=pendingText;
+            baseline=actualBaseline; expected=observed; written=pendingText;
             hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;
             DeliveryLog.Write("apply:trailing-separator-reconciled");return true;
         }
@@ -329,7 +376,7 @@ internal sealed class DesktopTarget
             GetRange(t,out int ra,out int rb) && ra==rb &&
             TryRebaseInitialAppend(baseline,start,end,pendingText,observed,ra,out var rebased))
         {
-            baseline=rebased;start=end=rebased.Length;expected=observed;Inserted=pendingText;
+            baseline=rebased;start=end=rebased.Length;expected=observed;written=pendingText;
             hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;
             DeliveryLog.Write("apply:boundary-reconciled");return true;
         }
@@ -340,7 +387,7 @@ internal sealed class DesktopTarget
             GetRange(t,out int ma,out int mb) && ma==mb &&
             TryConfirmInitialMissingCharacter(baseline,start,end,pendingText,observed,ma,out var partialInitial))
         {
-            expected=observed;Inserted=partialInitial;hasWritten=true;writeUncertain=false;
+            expected=observed;written=partialInitial;hasWritten=true;writeUncertain=false;
             pendingText=pendingExpected=null;DeliveryLog.Write("apply:initial-missing-character-reconciled");return true;
         }
         // A partial native insert may be confirmed later. Only adopt text that is
@@ -350,10 +397,10 @@ internal sealed class DesktopTarget
         var after=pendingPlaceholder?"":baseline[end..];
         if(observed.Length<before.Length+after.Length||!Equivalent(observed[..before.Length],before)||!Equivalent(observed[(observed.Length-after.Length)..],after))return false;
         var middle=observed.Substring(before.Length,observed.Length-before.Length-after.Length);
-        if(middle.Length<=Inserted.Length||middle.Length>=pendingText.Length||!Equivalent(middle,pendingText[..middle.Length])||!Equivalent(middle[..Inserted.Length],Inserted))return false;
+        if(middle.Length<=written.Length||middle.Length>=pendingText.Length||!Equivalent(middle,pendingText[..middle.Length])||!Equivalent(middle[..written.Length],written))return false;
         if(!GetRange(t,out int a,out int b)||a!=before.Length+middle.Length||b!=a)return false;
         if(pendingPlaceholder){baseline="";start=end=0;}
-        expected=observed;Inserted=pendingText[..middle.Length];hasWritten=true;writeUncertain=false;
+        expected=observed;written=pendingText[..middle.Length];hasWritten=true;writeUncertain=false;
         pendingText=pendingExpected=null;DeliveryLog.Write("apply:partial-reconciled");return true;
     }
     private bool TryConfirmPlaceholderTail(TextPattern t,string observed,string text)
@@ -363,7 +410,7 @@ internal sealed class DesktopTarget
         if (!IsRichEditor(element) || ForegroundWindow()!=foreground || !Automation.Compare(AutomationElement.FocusedElement,element)) return false;
         string tail = observed.EndsWith("\r\n",StringComparison.Ordinal) ? "\r\n" : observed.EndsWith("\n",StringComparison.Ordinal) ? "\n" : "";
         if(tail.Length==0 || !Equivalent(observed,text+tail) || !GetRange(t,out int a,out int b) || a!=text.Length || b!=a) return false;
-        baseline=tail;start=end=0;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;DeliveryLog.Write("apply:placeholder-linebreak-reconciled");return true;
+        baseline=tail;start=end=0;expected=observed;written=text;hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;DeliveryLog.Write("apply:placeholder-linebreak-reconciled");return true;
     }
     private void LogConfirmationShape()
     {
@@ -374,7 +421,7 @@ internal sealed class DesktopTarget
             bool range=GetRange(t,out int a,out int b);
             int common=0;var want=pendingExpected??"";while(common<observed.Length&&common<want.Length&&Equivalent(observed[common].ToString(),want[common].ToString()))common++;
             DeliveryLog.Write($"apply:shape-diff first={common} baseline-end-space={baseline.Length>0&&char.IsWhiteSpace(baseline[^1])} expected-end-space={want.Length>0&&char.IsWhiteSpace(want[^1])} requested-start-space={pendingText?.Length>0&&char.IsWhiteSpace(pendingText[0])}");
-            DeliveryLog.Write($"apply:shape original={baseline.Length} expected={pendingExpected?.Length??0} observed={observed.Length} requested={pendingText?.Length??0} inserted={Inserted.Length} placeholder={pendingPlaceholder} structuralEmpty={IsStructuralEmpty(baseline)} caret={(range?a:-1)}:{(range?b:-1)} terminalLf={observed.EndsWith("\n")} exactRequested={pendingText!=null&&Equivalent(observed.TrimEnd('\r','\n'),pendingText)}");
+            DeliveryLog.Write($"apply:shape original={baseline.Length} expected={pendingExpected?.Length??0} observed={observed.Length} requested={pendingText?.Length??0} inserted={written.Length} placeholder={pendingPlaceholder} structuralEmpty={IsStructuralEmpty(baseline)} caret={(range?a:-1)}:{(range?b:-1)} terminalLf={observed.EndsWith("\n")} exactRequested={pendingText!=null&&Equivalent(observed.TrimEnd('\r','\n'),pendingText)}");
         }catch{}
     }
     internal static bool TryRebaseInitialAppend(string original,int a,int b,string requested,string actual,int caret,out string rebased)
@@ -472,15 +519,79 @@ internal sealed class DesktopTarget
         [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT { internal int X, Y; internal uint MouseData, Flags, Time; internal UIntPtr Extra; }
         [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, INPUT[] inputs, int cbSize);
         [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
-        internal static bool PreparePaste(string text,out uint sequence)
+        private static readonly object ClipboardGate=new();
+        private static System.Windows.DataObject? savedClipboard; private static uint savedSequence;
+        // Common formats are kept; Windows derives the plain-text and bitmap variants from them.
+        private static readonly string[] KeptFormats={"UnicodeText","HTML Format","Rich Text Format","FileDrop","DeviceIndependentBitmap","PNG"};
+        private const long SnapshotBudget=16*1024*1024;
+        private static void OnClipboardThread(Action action)
         {
-            uint prepared=0;var thread=new Thread(() =>
-            {
-                try { System.Windows.Clipboard.SetText(text); prepared=GetClipboardSequenceNumber(); }
-                catch { }
-            });
+            var thread=new Thread(() => { try { action(); } catch { } });
             thread.SetApartmentState(ApartmentState.STA);thread.IsBackground=true;thread.Start();thread.Join();
+        }
+        // A copy of what the user had on the clipboard, or null when it cannot be kept faithfully.
+        private static System.Windows.DataObject? Snapshot()
+        {
+            var current=System.Windows.Clipboard.GetDataObject();
+            var copy=new System.Windows.DataObject();
+            if(current==null)return copy;
+            var available=current.GetFormats(false);
+            if(available.Length==0)return copy;
+            long budget=SnapshotBudget;int kept=0;
+            foreach(var format in KeptFormats)
+            {
+                if(!available.Contains(format))continue;
+                try
+                {
+                    switch(current.GetData(format,false))
+                    {
+                        case string text: budget-=text.Length*2L;if(budget<0)return null;copy.SetData(format,text);kept++;break;
+                        case string[] files: copy.SetData(format,files);kept++;break;
+                        case System.IO.MemoryStream stream: budget-=stream.Length;if(budget<0)return null;copy.SetData(format,new System.IO.MemoryStream(stream.ToArray()));kept++;break;
+                    }
+                }
+                catch { }
+            }
+            return kept>0?copy:null;
+        }
+        // `restorable` marks a transient paste into a verified field: the previous
+        // clipboard is remembered for FinishPaste and the text stays out of clipboard history.
+        internal static bool PreparePaste(string text,out uint sequence,bool restorable=false)
+        {
+            uint prepared=0;System.Windows.DataObject? previous=null;
+            OnClipboardThread(() =>
+            {
+                if(!restorable){System.Windows.Clipboard.SetText(text);prepared=GetClipboardSequenceNumber();return;}
+                try { previous=Snapshot(); } catch { previous=null; }
+                var data=new System.Windows.DataObject();
+                data.SetData(System.Windows.DataFormats.UnicodeText,text);
+                foreach(var format in new[]{"ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"})
+                    data.SetData(format,new System.IO.MemoryStream(new byte[4]));
+                System.Windows.Clipboard.SetDataObject(data,true);prepared=GetClipboardSequenceNumber();
+            });
+            lock(ClipboardGate){savedClipboard=prepared!=0?previous:null;savedSequence=prepared;}
             sequence=prepared;return prepared!=0;
+        }
+        // After a confirmed paste the user's own clipboard content returns, unless
+        // something else has replaced our text in the meantime.
+        internal static void FinishPaste(bool applied)
+        {
+            System.Windows.DataObject? previous;uint sequence;
+            lock(ClipboardGate){previous=savedClipboard;sequence=savedSequence;savedClipboard=null;savedSequence=0;}
+            if(!applied||previous==null||sequence==0)return;
+            OnClipboardThread(() =>
+            {
+                if(GetClipboardSequenceNumber()!=sequence)return;
+                if(previous.GetFormats(false).Length==0)System.Windows.Clipboard.Clear();
+                else System.Windows.Clipboard.SetDataObject(previous,true);
+                DeliveryLog.Write("apply:clipboard-restored");
+            });
+        }
+        internal static bool Backspace()
+        {
+            var inputs=new INPUT[2];
+            for(int i=0;i<inputs.Length;i++)inputs[i]=new INPUT{Type=1,Union=new INPUTUNION{Keyboard=new KEYBDINPUT{Vk=0x08,Flags=i==1?2u:0u}}};
+            return SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<INPUT>())==inputs.Length;
         }
         internal static bool Paste(uint sequence)
         {

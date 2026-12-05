@@ -81,6 +81,8 @@ internal sealed class DictationOverlay : IDisposable
         panel.Content = body;
         hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
         hideTimer.Tick += (_, _) => { hideTimer.Stop(); panel.Hide(); };
+        // Prepare the word effects while the application is idle, not during the first word.
+        panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => { if (!disposed) effects.Warm(); }));
     }
 
     internal void Begin(bool top, bool showText, bool showWave = true)
@@ -323,11 +325,40 @@ internal readonly record struct ScreenRect(int Left, int Top, int Right, int Bot
 
 internal sealed class OverlayWindow : Window
 {
-    private const int GwlExStyle = -20;
-    private const long WsExNoActivate = 0x08000000, WsExTransparent = 0x20, WsExToolWindow = 0x80;
-    private const uint NoActivate = 0x0010, NoZOrder = 0x0004;
+    private const int GwlStyle = -16, GwlExStyle = -20;
+    private const long WsExNoActivate = 0x08000000, WsExTransparent = 0x20, WsExToolWindow = 0x80, WsExLayered = 0x80000;
+    private const long WsPopup = 0x80000000, WsFrameBits = 0x00C00000 | 0x00040000 | 0x00800000 | 0x00400000 | 0x00080000;
+    private const uint NoActivate = 0x0010, NoZOrder = 0x0004, NoMove = 0x0002, NoSize = 0x0001, FrameChanged = 0x0020;
     private const uint MonitorDefaultToNearest = 2;
+    private const int WmStyleChanging = 0x007C, WmNcDestroy = 0x0082;
     private ScreenRect positionedArea;
+    // How the transparent window reaches the screen.
+    // Composed: an ordinary hardware surface that the desktop compositor blends per
+    // pixel. A frame costs the same whatever the window size.
+    // Layered: WPF's AllowsTransparency, which copies the whole window through system
+    // memory on every frame; a word flying across a large screen then halves the frame rate.
+    internal static bool Composed { get; set; } = Environment.GetEnvironmentVariable("SPARKSAY_OVERLAY") != "layered";
+    private readonly bool composed = Composed;
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Margins { internal int Left, Right, Top, Bottom; }
+    private delegate IntPtr SubclassProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data);
+    private static readonly SubclassProc KeepLayeredProc = KeepLayered;
+    [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(IntPtr hwnd, SubclassProc proc, UIntPtr id, UIntPtr data);
+    [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(IntPtr hwnd, SubclassProc proc, UIntPtr id);
+    [DllImport("comctl32.dll")] private static extern IntPtr DefSubclassProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
+    [DllImport("dwmapi.dll")] private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref Margins margins);
+    [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+    // Input passes through a window only if it is layered, and WPF clears that style
+    // on windows it does not present itself. This runs ahead of WPF and puts it back.
+    private static IntPtr KeepLayered(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data)
+    {
+        if (msg == WmNcDestroy) RemoveWindowSubclass(hwnd, KeepLayeredProc, id);
+        var result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        if (msg == WmStyleChanging && unchecked((int)wParam.ToInt64()) == GwlExStyle)
+            Marshal.WriteInt32(lParam, 4, Marshal.ReadInt32(lParam, 4) | unchecked((int)WsExLayered));
+        return result;
+    }
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint { internal int X, Y; }
     [StructLayout(LayoutKind.Sequential)]
@@ -346,7 +377,7 @@ internal sealed class OverlayWindow : Window
     internal OverlayWindow()
     {
         WindowStyle = WindowStyle.None;
-        AllowsTransparency = true;
+        AllowsTransparency = !composed;
         Background = Brushes.Transparent;
         Topmost = true;
         ShowActivated = false;
@@ -357,8 +388,27 @@ internal sealed class OverlayWindow : Window
         SourceInitialized += (_, _) =>
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (composed)
+            {
+                SetWindowSubclass(hwnd, KeepLayeredProc, (UIntPtr)1, UIntPtr.Zero);
+                // A bare popup: no caption, border or frame for the compositor to draw.
+                long plain = GetWindowLongPtr(hwnd, GwlStyle).ToInt64();
+                SetWindowLongPtr(hwnd, GwlStyle, new IntPtr((plain & ~WsFrameBits) | WsPopup));
+            }
             long style = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(style | WsExNoActivate | WsExTransparent | WsExToolWindow));
+            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(style | WsExNoActivate | WsExTransparent | WsExToolWindow | (composed ? WsExLayered : 0)));
+            if (composed)
+            {
+                SetLayeredWindowAttributes(hwnd, 0, 255, 2);
+                if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } surface) surface.BackgroundColor = Colors.Transparent;
+                var whole = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
+                DwmExtendFrameIntoClientArea(hwnd, ref whole);
+                // Windows 11 extras: square corners, no border, no non-client rendering.
+                int value = 1; DwmSetWindowAttribute(hwnd, 33, ref value, sizeof(int));
+                value = unchecked((int)0xFFFFFFFE); DwmSetWindowAttribute(hwnd, 34, ref value, sizeof(int));
+                value = 1; DwmSetWindowAttribute(hwnd, 2, ref value, sizeof(int));
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, NoMove | NoSize | NoZOrder | NoActivate | FrameChanged);
+            }
             if (HwndSource.FromHwnd(hwnd) is HwndSource source) source.AddHook(WndProc);
         };
     }

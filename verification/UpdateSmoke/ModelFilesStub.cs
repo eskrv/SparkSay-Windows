@@ -1,0 +1,1 @@
+namespace SparkSay; internal static class ModelFiles { internal static string Root=>throw new System.InvalidOperationException("Production root forbidden in QA"); }

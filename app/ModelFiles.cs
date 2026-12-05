@@ -18,6 +18,8 @@ internal static class ModelFiles
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
         await Fetch(client, Asr, "en-ru-uk.tzf.gz", "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69", 38_257_705, cancellation);
         await Fetch(client, Vad, "silero_vad.onnx.gz", "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31", 8_000_000, cancellation);
+        // Both files now match their pinned hashes.
+        Damaged=false;
     }
     private static async Task Fetch(HttpClient client, string path, string name, string compressedHash, string hash, int maximum, CancellationToken token)
     {

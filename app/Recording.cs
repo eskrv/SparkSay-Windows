@@ -4,7 +4,11 @@ namespace SparkSay;
 
 internal sealed class Recording
 {
-    private readonly Channel<float[]> audio = Channel.CreateBounded<float[]>(new BoundedChannelOptions(256) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
+    // 512 blocks of 80 ms hold about 41 s: more than the 30 s a model is given to load.
+    private readonly Channel<float[]> audio = Channel.CreateBounded<float[]>(new BoundedChannelOptions(512) { SingleReader = true, SingleWriter = false, FullMode = BoundedChannelFullMode.Wait });
+    private const long MaximumSamples = 15L * 60 * 16000;
+    private readonly CancellationTokenSource decodeCancel = new();
+    private bool batchModel;
     private readonly TaskCompletionSource<bool> stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<bool> started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly WaveInEvent microphone = new() { WaveFormat = new WaveFormat(16000, 16, 1), BufferMilliseconds = 80 };
@@ -14,6 +18,7 @@ internal sealed class Recording
     internal event Action? Failed;
     internal async Task StartAsync(string language, string modelId, Action<string, string, string, float> preview)
     {
+        batchModel = AdditionalModels.Find(modelId) != null;
         worker = Task.Run(async () =>
         {
             var spec = AdditionalModels.Find(modelId);
@@ -26,7 +31,7 @@ internal sealed class Recording
                     try { batch.Push(samples); preview("", "", "", Energy(samples)); } finally { Array.Clear(samples); }
                 }
                 if (captureError != null) throw new InvalidOperationException("Ошибка записи", captureError);
-                return await batch.FinishAsync();
+                return await batch.FinishAsync(decodeCancel.Token);
             }
             var loadTime = System.Diagnostics.Stopwatch.StartNew();
             using var asr = new TinyAsr(language);
@@ -51,11 +56,15 @@ internal sealed class Recording
         }, TaskScheduler.Default);
         microphone.DataAvailable += (_, e) =>
         {
-            if (Volatile.Read(ref stopRequested) != 0) return;
+            // Buffers flushed by a stop request still carry the end of the last word,
+            // so they are kept. Nothing is accepted beyond the 15-minute limit.
+            if (Interlocked.Read(ref capturedSamples) >= MaximumSamples) return;
             var samples = new float[e.BytesRecorded / 2];
             for (int i = 0; i < samples.Length; i++) samples[i] = BitConverter.ToInt16(e.Buffer, i * 2) / 32768f;
             float level = Energy(samples); Volatile.Write(ref latestLevel, level); if(level >= 0.012f)Interlocked.Exchange(ref lastVoiceAt,Environment.TickCount64);
-            if (samples.Length > 0 && audio.Writer.TryWrite(samples)) { Interlocked.Add(ref capturedSamples, samples.Length); if (Interlocked.Read(ref capturedSamples) >= 15L * 60 * 16000) RequestStop(); } else if (samples.Length > 0) { Array.Clear(samples); captureError = new InvalidOperationException("Буфер аудио переполнен"); RequestStop(); }
+            if (samples.Length > 0 && audio.Writer.TryWrite(samples)) { Interlocked.Add(ref capturedSamples, samples.Length); if (Interlocked.Read(ref capturedSamples) >= MaximumSamples) RequestStop(); }
+            // A full queue is an error only while recording; after a stop the queue is simply closed.
+            else if (samples.Length > 0) { Array.Clear(samples); if (Volatile.Read(ref stopRequested) == 0) { captureError = new InvalidOperationException("Буфер аудио переполнен"); RequestStop(); } }
         };
         microphone.RecordingStopped += (_, e) => { captureError ??= e.Exception; audio.Writer.TryComplete(); stopped.TrySetResult(true); Failed?.Invoke(); };
         try { microphone.StartRecording(); await started.Task.WaitAsync(TimeSpan.FromSeconds(30)); }
@@ -75,7 +84,11 @@ internal sealed class Recording
             RequestStop();
             try { await stopped.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
             catch (TimeoutException ex) { captureError ??= ex; audio.Writer.TryComplete(); }
-            return worker == null ? "" : await worker.WaitAsync(TimeSpan.FromMinutes(2));
+            if (worker == null) return "";
+            // A batch model decodes only now, so its limit grows with the recording.
+            var limit = batchModel ? BatchRecognizer.FinishLimit(CapturedDuration) : TimeSpan.FromMinutes(2);
+            try { return await worker.WaitAsync(limit); }
+            catch (TimeoutException) { decodeCancel.Cancel(); throw new TimeoutException("Распознавание не уложилось в отведённое время и остановлено."); }
         }
         finally { DisposeMic(); if(worker?.IsCompleted!=false)DrainQueuedAudio(); }
     }

@@ -58,8 +58,17 @@ internal sealed class Transcript
     private static IEnumerable<string> Words(JsonElement e, string key) => e.TryGetProperty(key, out var a) && a.ValueKind == JsonValueKind.Array
       ? a.EnumerateArray().Select(w => w.GetProperty("text").GetString() ?? "").Where(w => w.Length > 0).ToArray() : Array.Empty<string>();
 }
+internal enum RecoveryKind { Full, Remainder, Replace }
 internal static class TranscriptDelivery
 {
+    // What to put on the clipboard when the final text could not be written.
+    // Text that already reached the field must not be offered for pasting again.
+    internal static (string Text, RecoveryKind Kind) Recovery(string delivered, string final)
+    {
+        if (delivered.Length == 0) return (final, RecoveryKind.Full);
+        if (final.Length > delivered.Length && final.StartsWith(delivered, StringComparison.Ordinal)) return (final[delivered.Length..], RecoveryKind.Remainder);
+        return (final, RecoveryKind.Replace);
+    }
     internal static string? Next(string delivered, string stable, string committed)
     {
         // Hypotheses may only append whole words. Corrections wait for a committed segment.

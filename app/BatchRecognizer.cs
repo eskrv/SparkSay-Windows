@@ -16,15 +16,54 @@ internal sealed class BatchRecognizer : IDisposable
     private readonly string language;
     private readonly List<float[]> buffers = new();
     private int count;
-    private bool disposed, finished;
+    private bool disposed, finished, reusable;
     private WhisperFactory? whisper;
     private OfflineRecognizer? sherpa;
+    // A loaded engine survives a short idle period, so consecutive dictations
+    // do not reload hundreds of megabytes. One recognizer uses it at a time.
+    private sealed record Engine(string Directory, WhisperFactory? Whisper, OfflineRecognizer? Sherpa);
+    private static readonly object CacheGate = new();
+    private static Engine? cached;
+    private static long expires;
+    private const int IdleMilliseconds = 60_000;
+    private static readonly System.Threading.Timer CacheTimer = new(_ =>
+    {
+        lock (CacheGate)
+        {
+            if (cached == null) return;
+            long remaining = expires - Environment.TickCount64;
+            if (remaining > 0) { CacheTimer!.Change((int)remaining, Timeout.Infinite); return; }
+            Release(cached); cached = null;
+        }
+    }, null, Timeout.Infinite, Timeout.Infinite);
+    private static void Release(Engine engine) { engine.Whisper?.Dispose(); engine.Sherpa?.Dispose(); }
+    internal static void ClearCache()
+    {
+        lock (CacheGate)
+        {
+            CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            if (cached != null) { Release(cached); cached = null; }
+        }
+    }
+    // Decoding starts only after the recording ends; allow time in proportion to its length.
+    internal static TimeSpan FinishLimit(TimeSpan audio) => TimeSpan.FromMinutes(2) + (audio > TimeSpan.Zero ? audio * 4 : TimeSpan.Zero);
     internal BatchRecognizer(BatchModelSpec spec, string language, string? root = null, CancellationToken token = default)
     {
         model = AdditionalModels.Find(spec.Id) ?? throw new ArgumentException("Неизвестная модель");
         this.language = language ?? "";
         directory = AdditionalModels.Verify(model, root, token);
         token.ThrowIfCancellationRequested();
+        lock (CacheGate)
+        {
+            if (cached != null)
+            {
+                CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
+                if (string.Equals(cached.Directory, directory, StringComparison.OrdinalIgnoreCase)) { whisper = cached.Whisper; sherpa = cached.Sherpa; }
+                else Release(cached);
+                cached = null;
+            }
+        }
+        if (whisper != null || sherpa != null) return;
         var threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
         try
         {
@@ -64,7 +103,7 @@ internal sealed class BatchRecognizer : IDisposable
         ObjectDisposedException.ThrowIf(disposed, this);
         if (finished) throw new InvalidOperationException("Запись уже завершена"); finished = true;
         token.ThrowIfCancellationRequested();
-        if (count < MinimumSamples) return "";
+        if (count < MinimumSamples) { reusable = true; return ""; }
         var audio = new float[count]; int pos = 0; foreach (var b in buffers) { Array.Copy(b, 0, audio, pos, b.Length); pos += b.Length; Array.Clear(b); }
         buffers.Clear();
         try
@@ -102,7 +141,7 @@ internal sealed class BatchRecognizer : IDisposable
                 }
                 offset += length;
             }
-            token.ThrowIfCancellationRequested(); return string.Join(" ", parts);
+            token.ThrowIfCancellationRequested(); reusable = true; return string.Join(" ", parts);
         }
         finally { Array.Clear(audio); }
     }
@@ -128,6 +167,17 @@ internal sealed class BatchRecognizer : IDisposable
     {
         if (disposed) return; disposed = true;
         foreach (var b in buffers) Array.Clear(b); buffers.Clear(); count = 0;
-        whisper?.Dispose(); whisper = null; sherpa?.Dispose(); sherpa = null;
+        if (whisper == null && sherpa == null) return;
+        var engine = new Engine(directory, whisper, sherpa); whisper = null; sherpa = null;
+        lock (CacheGate)
+        {
+            if (reusable && cached == null)
+            {
+                cached = engine;
+                expires = Environment.TickCount64 + IdleMilliseconds;
+                CacheTimer.Change(IdleMilliseconds, Timeout.Infinite);
+            }
+            else Release(engine);
+        }
     }
 }
