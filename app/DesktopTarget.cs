@@ -1,0 +1,500 @@
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
+using System.Windows;
+namespace SparkSay;
+
+// Writes only the dictation into a verified focused editable selection. A new
+// field, password field, external edit or unconfirmed write stops live delivery.
+internal sealed class DesktopTarget
+{
+    private readonly AutomationElement element;
+    private readonly nint foreground;
+    private string baseline;
+    private string expected;
+    private int start, end;
+    private bool hasWritten, writeUncertain; private string? pendingText, pendingExpected; private bool pendingPlaceholder; private bool pendingLongWrite; private readonly bool mayExposePlaceholder;
+    internal string Inserted { get; private set; } = ""; internal bool HasUnconfirmedWrite => writeUncertain;
+    private DesktopTarget(AutomationElement e, nint foreground, string original, int start, int end)
+    { element = e; this.foreground = foreground; baseline = original; expected = original; this.start = start; this.end = end; mayExposePlaceholder = IsRichEditor(e) && (original.TrimEnd('\r', '\n') == e.Current.Name || original.TrimEnd('\r', '\n') == e.Current.HelpText || original.TrimEnd('\r', '\n') == "Send a message" || original.TrimEnd('\r', '\n') == "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435"); }
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    internal static nint ForegroundWindow() => GetForegroundWindow();
+    internal static bool SecureFocused() { try { return AutomationElement.FocusedElement?.Current.IsPassword == true; } catch { return false; } }
+    private static bool Editable(AutomationElement e, TextPattern t)
+    {
+        if (e.Current.IsPassword || !e.Current.IsEnabled || e.Current.ProcessId == Environment.ProcessId) return false;
+        if (e.Current.ControlType != ControlType.Edit && e.Current.ControlType != ControlType.Document && e.Current.ControlType != ControlType.Group) return false;
+        if (e.TryGetCurrentPattern(ValuePattern.Pattern, out var v) && v is ValuePattern value) return !value.Current.IsReadOnly;
+        return t.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) is bool readOnly && !readOnly;
+    }
+    private static bool GetRange(TextPattern t, out int a, out int b)
+    {
+        a = b = 0; var selections = t.GetSelection(); if (selections.Length != 1) return false;
+        var before = t.DocumentRange.Clone(); before.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.Start);
+        var through = t.DocumentRange.Clone(); through.MoveEndpointByRange(TextPatternRangeEndpoint.End, selections[0], TextPatternRangeEndpoint.End);
+        a = before.GetText(50001).Length; b = through.GetText(50001).Length; return a >= 0 && b >= a && b <= 50000;
+    }
+    internal static DesktopTarget? Capture()
+    {
+        try
+        {
+            var window = ForegroundWindow(); if (window == 0) { DeliveryLog.Write("capture:no-window"); return null; }
+            var e = AutomationElement.FocusedElement;
+            if (e == null || e.Current.IsPassword || !e.TryGetCurrentPattern(TextPattern.Pattern, out var p) || p is not TextPattern t || !Editable(e, t)) { DeliveryLog.Write("capture:not-editable"); return null; }
+            var original = t.DocumentRange.GetText(50001);
+            if (original.Length > 50000 || !GetRange(t, out int a, out int b) || b > original.Length) { DeliveryLog.Write("capture:invalid-selection"); return null; }
+            if (ForegroundWindow() != window || !Automation.Compare(AutomationElement.FocusedElement, e)) { DeliveryLog.Write("capture:focus-changed"); return null; }
+            DeliveryLog.Write("capture:ok"); return new DesktopTarget(e, window, original, a, b);
+        }
+        catch { return null; }
+    }
+    // Compatibility route: only an editable UIA focus or a known application
+    // for which the user confirmed ordinary paste. Never switch focus to paste.
+    internal sealed class PasteFallback
+    {
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint pid);
+        private readonly nint window;
+        private readonly AutomationElement? element;
+        private readonly uint processId;
+        private readonly bool known;
+        private PasteFallback(nint w, AutomationElement? e, uint pid,bool known) { window=w; element=e; processId=pid; this.known=known; }
+        private static bool EditableValue(AutomationElement e)
+        {
+            return e.Current.ControlType == ControlType.Edit &&
+                e.TryGetCurrentPattern(ValuePattern.Pattern,out var v) &&
+                v is ValuePattern value && !value.Current.IsReadOnly;
+        }
+        internal static PasteFallback? Capture(nint w)
+        {
+            try
+            {
+                if(w==0 || ForegroundWindow()!=w) return null;
+                GetWindowThreadProcessId(w,out uint pid);
+                if(pid==0 || pid==Environment.ProcessId) return null;
+                using var process=System.Diagnostics.Process.GetProcessById((int)pid);
+                bool known=IsSupported(process.ProcessName);
+                var e=AutomationElement.FocusedElement;
+                if(e!=null && e.Current.IsPassword) return null;
+                if(e!=null && e.Current.ProcessId!=pid) e=null;
+                if(!known && (e==null || !e.Current.IsEnabled || !EditableValue(e))) return null;
+                if(ForegroundWindow()!=w) return null;
+                DeliveryLog.Write(known?"fallback:capture-known":"fallback:capture-editable");
+                return new PasteFallback(w,e,pid,known);
+            }
+            catch { DeliveryLog.Write("fallback:capture-error"); return null; }
+        }
+        internal static bool IsSupported(string name) =>
+            string.Equals(name,"Wow",StringComparison.OrdinalIgnoreCase);
+        private bool SameTarget()
+        {
+            try
+            {
+                if(ForegroundWindow()!=window) return false;
+                GetWindowThreadProcessId(window,out uint pid);
+                if(pid!=processId) return false;
+                var focused=AutomationElement.FocusedElement;
+                if(focused!=null && focused.Current.IsPassword) return false;
+                if(focused!=null && focused.Current.ProcessId!=processId) focused=null;
+                if(element==null) return known && focused==null;
+                return focused!=null && Automation.Compare(focused,element) &&
+                    (known || focused.Current.IsEnabled && EditableValue(focused));
+            }
+            catch { return false; }
+        }
+        internal static bool Eligible(bool hadVerifiedTarget, bool failed, string delivered, bool hasFallback) => !hadVerifiedTarget && !failed && delivered.Length == 0 && hasFallback;
+        internal bool TryPaste(string text)
+        {
+            // One ordinary paste only, no Enter, no retries, no editing previous text.
+            if(string.IsNullOrWhiteSpace(text) || text.Any(char.IsControl)) { DeliveryLog.Write("fallback:text-invalid"); return false; }
+            if(!SameTarget()) { DeliveryLog.Write("fallback:focus-changed"); return false; }
+            if(ModifiersHeld()) { DeliveryLog.Write("fallback:modifier-held"); return false; }
+            if(!NativeText.PreparePaste(text,out uint sequence)) { DeliveryLog.Write("fallback:clipboard-failed"); return false; }
+            if(!SameTarget() || ModifiersHeld()) { DeliveryLog.Write("fallback:pre-paste-aborted"); return false; }
+            bool sent = NativeText.Paste(sequence);
+            DeliveryLog.Write(sent?"fallback:paste-requested":"fallback:paste-rejected");
+            return sent;
+        }
+    }
+    private bool Snapshot(out TextPattern? t)
+    {
+        t = null;
+        if (ForegroundWindow() != foreground) return false;
+        var focused = AutomationElement.FocusedElement;
+        if (focused == null || !Automation.Compare(focused, element) || focused.Current.IsPassword || !focused.TryGetCurrentPattern(TextPattern.Pattern, out var p) || p is not TextPattern pattern || !Editable(focused, pattern)) return false;
+        t = pattern; return string.Equals(pattern.DocumentRange.GetText(50001), expected, StringComparison.Ordinal);
+    }
+    internal IReadOnlyList<(string Word, Point Destination)> WordLocations(int prefixLength)
+    {
+        var result = new List<(string, Point)>();
+        try
+        {
+            if (!Snapshot(out var t) || t == null || prefixLength < 0 || prefixLength > Inserted.Length) return result;
+            bool hasCaret = TryCaret(out var caret);
+            var deadline=Environment.TickCount64+100;
+            foreach (System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(Inserted[prefixLength..], @"\S+").TakeLast(32))
+            {
+                Point? destination=null;
+                if(Environment.TickCount64<deadline)
+                {
+                    try
+                    {
+                        var offset = start + prefixLength + match.Index; var endOffset = offset + match.Length;
+                        var range = t.DocumentRange.Clone(); range.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
+                        if ((endOffset==0 || range.MoveEndpointByUnit(TextPatternRangeEndpoint.End,TextUnit.Character,endOffset)==endOffset) &&
+                            (offset==0 || range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,offset)==offset) &&
+                            Equivalent(range.GetText(-1),match.Value))
+                        {
+                            var rects=range.GetBoundingRectangles();
+                            if(rects.Length>0){var rect=rects[^1];destination=new Point(rect.X+rect.Width/2,rect.Y+rect.Height/2);}
+                        }
+                    }
+                    catch {}
+                }
+                // Missing geometry for one word must not suppress that word
+                // or the remaining words. A verified caret is the fallback.
+                if(destination is Point point)result.Add((match.Value,point));
+                else if(hasCaret)result.Add((match.Value,caret));
+            }
+        }
+        catch { }
+        return result;
+    }
+    internal bool TryCaret(out Point point)
+    {
+        point = default;
+        try
+        {
+            if (!Snapshot(out var t) || t == null) return false;
+            var selections = t.GetSelection(); if (selections.Length != 1) return false;
+            var rectangles = selections[0].GetBoundingRectangles();
+            if (rectangles.Length == 0)
+            {
+                var previous = selections[0].Clone();
+                if (previous.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1) == -1)
+                {
+                    rectangles = previous.GetBoundingRectangles(); if (rectangles.Length > 0) { var r = rectangles[^1]; point = new Point(r.Right, r.Y + r.Height / 2); return true; }
+                }
+                return false;
+            }
+            point = new Point(rectangles[0].X, rectangles[0].Y + rectangles[0].Height / 2); return true;
+        }
+        catch { return false; }
+    }
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    private static bool IsRichEditor(AutomationElement e) => e.Current.ClassName.Contains("ProseMirror", StringComparison.OrdinalIgnoreCase) || e.Current.FrameworkId.Equals("Chrome", StringComparison.OrdinalIgnoreCase);
+    private static bool PlainNativeEditor(AutomationElement e) => e.Current.ControlType == ControlType.Edit && !IsRichEditor(e) && (e.Current.FrameworkId is "WPF" or "Win32");
+    internal bool CanLiveWithModifiers() { try { return PlainNativeEditor(element) && Snapshot(out _) && element.Current.ControlType == ControlType.Edit && element.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && p is ValuePattern v && !v.Current.IsReadOnly && v.Current.Value == expected; } catch { return false; } }
+    internal static bool ModifiersHeld() => new[] { 0x10, 0x11, 0x12, 0x5b, 0x5c }.Any(k => (GetAsyncKeyState(k) & 0x8000) != 0);
+    internal bool CanRetry()
+    {
+        try
+        {
+            if(writeUncertain && !ReconcilePending())return false;
+            return !writeUncertain && Snapshot(out var t) && t != null && GetRange(t, out int a, out int b)
+                && a == start + Inserted.Length && b == (hasWritten ? start + Inserted.Length : end);
+        }
+        catch { return false; }
+    }
+    internal bool Apply(string text, bool finalBatch = false)
+    {
+        try
+        {
+            if (writeUncertain && !ReconcilePending()) { DeliveryLog.Write("apply:previous-write-uncertain"); return false; }
+            if (text == Inserted && hasWritten) return true;
+            if (!Snapshot(out var t) || t == null || !GetRange(t, out int a, out int b) || a != start + Inserted.Length || b != (hasWritten ? start + Inserted.Length : end)) { DeliveryLog.Write("apply:selection-or-snapshot-changed"); return false; }
+            // For corrections, replace only our own prior range; never rewrite the entire field.
+            string suffix = text; int writeStart = a, writeEnd = b;
+            if (ModifiersHeld() && !CanLiveWithModifiers()) { DeliveryLog.Write("apply:modifier-held"); return false; }
+            if (hasWritten && text.StartsWith(Inserted, StringComparison.Ordinal)) suffix = text[Inserted.Length..];
+            else if (hasWritten)
+            {
+                int common = 0; while(common < Inserted.Length && common < text.Length && Inserted[common] == text[common]) common++;
+                if(common>0 && common<Inserted.Length && char.IsLowSurrogate(Inserted[common]))common--;
+                writeStart = start + common; writeEnd = start + Inserted.Length; suffix = text[common..]; DeliveryLog.Write($"apply:correction-chars={writeEnd-writeStart}");
+                if (suffix.Length==0) return false;
+                if (ModifiersHeld()) return false;
+                if (!SelectCorrectionRange(t,writeStart,writeEnd))
+                    { DeliveryLog.Write("apply:correction-range-unavailable"); return false; }
+                if (!WaitForExactSelection(writeStart,writeEnd,out t) || t==null)
+                {
+                    RestoreCorrectionCaret(writeStart,writeEnd);
+                    DeliveryLog.Write("apply:correction-selection-failed"); return false;
+                }
+            }
+            if (suffix.Length == 0) return false; // preserve existing text if a correction removes everything
+            var next = baseline[..start] + text + baseline[end..];
+            // Chromium exposes an empty contenteditable BR as a single newline that disappears when typing.
+            // Accept only the exact expected text or that one placeholder removal on the first insertion.
+            bool placeholder = !hasWritten && start == end && (mayExposePlaceholder || IsRichEditor(element) && IsStructuralEmpty(baseline));
+            if (next.Length > 50000) return false;
+            if (!Snapshot(out t) || t == null || !GetRange(t, out a, out b) || a != writeStart || b != writeEnd) { if(hasWritten && writeStart!=writeEnd)RestoreCorrectionCaret(writeStart,writeEnd); DeliveryLog.Write("apply:pre-write-selection-changed"); return false; }
+            if (ModifiersHeld())
+            {
+                if (ForegroundWindow() != foreground || !PlainNativeEditor(element) || !element.TryGetCurrentPattern(ValuePattern.Pattern, out var vp) || vp is not ValuePattern value || value.Current.IsReadOnly || value.Current.Value != expected) return false;
+                writeUncertain = true; pendingText=text;pendingExpected=next;pendingPlaceholder=placeholder;pendingLongWrite=finalBatch || suffix.Length>80;
+                value.SetValue(next);
+                if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var tp) || tp is not TextPattern actual || actual.DocumentRange.GetText(50001) != next) return false;
+                expected = next; Inserted = text; hasWritten = true; writeUncertain = false;
+                if (Snapshot(out var confirmed) && confirmed != null) SelectRange(confirmed,start+text.Length,start+text.Length); return true;
+            }
+            if (ForegroundWindow() != foreground || ModifiersHeld() || !Automation.Compare(AutomationElement.FocusedElement, element)) { if(hasWritten && writeStart!=writeEnd)RestoreCorrectionCaret(writeStart,writeEnd); DeliveryLog.Write("apply:pre-write-focus-changed"); return false; }
+            writeUncertain = true; pendingText=text;pendingExpected=next;pendingPlaceholder=placeholder;pendingLongWrite=finalBatch || suffix.Length>80;
+            if (finalBatch)
+            {
+                // A finalized dictation uses one ordinary paste into the verified field.
+                // Do not replay a paste if the editor cannot confirm it.
+                if (!NativeText.PreparePaste(suffix,out uint clipboardSequence) ||
+                    !Snapshot(out t) || t==null || !GetRange(t,out a,out b) ||
+                    a!=writeStart || b!=writeEnd || ModifiersHeld() ||
+                    !NativeText.Paste(clipboardSequence))
+                { DeliveryLog.Write("apply:paste-not-confirmed"); return false; }
+                DeliveryLog.Write("apply:paste-sent");
+            }
+            else if (!NativeText.Send(suffix)) { DeliveryLog.Write("apply:send-input-failed"); return false; }
+            // A provider may report an old value briefly; wait only for exact known result.
+            var confirmationDeadline = Environment.TickCount64 + (pendingLongWrite ? Math.Clamp(1800L + suffix.Length * 15L, 4000L, 20000L) : 1600L);
+            do
+            {
+                if (ForegroundWindow() != foreground) { DeliveryLog.Write("apply:focus-changed-during-confirmation"); return false; }
+                var focused = AutomationElement.FocusedElement;
+                if (focused == null || !Automation.Compare(focused, element) || focused.Current.IsPassword) return false;
+                if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var p) && p is TextPattern current)
+                {
+                    var observed = current.DocumentRange.GetText(50001);
+                    if (!placeholder && !hasWritten && IsRichEditor(element) &&
+                        GetRange(current,out int la,out int lb) && la==lb &&
+                        TryReconcileMovedSeparator(baseline,start,end,text,observed,la))
+                    {
+                        start=end=baseline.Length;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;
+                        pendingText=pendingExpected=null;DeliveryLog.Write("apply:moved-separator-reconciled");return true;
+                    }
+                    if (!placeholder && IsRichEditor(element) &&
+                        GetRange(current,out int sa,out int sb) && sa==sb &&
+                        TryReconcileTrailingSeparator(baseline,start,end,text,observed,sa,out var adjustedBaseline))
+                    {
+                        baseline=adjustedBaseline;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;
+                        pendingText=pendingExpected=null;DeliveryLog.Write("apply:trailing-separator-reconciled");return true;
+                    }
+                    if (Equivalent(observed, next) || (placeholder && Equivalent(observed,text) && GetRange(current,out int ca,out int cb) && ca==text.Length && cb==ca))
+                    {
+                        if (placeholder && Equivalent(observed,text) && GetRange(current,out int pa,out int pb) && pa==text.Length && pb==pa) { baseline = ""; start = end = 0; }
+                        expected = observed; Inserted = text; hasWritten = true; writeUncertain = false; DeliveryLog.Write("apply:verified"); return true;
+                    }
+                }
+                Thread.Sleep(35);
+            } while(Environment.TickCount64 < confirmationDeadline);
+            DeliveryLog.Write("apply:confirmation-timeout"); if(!ReconcilePending()){LogConfirmationShape();return false;}return Inserted==text;
+        }
+        catch { return false; }
+    }
+    private bool ReconcilePending()
+    {
+        if(!writeUncertain)return true;
+        if(pendingText==null||pendingExpected==null||ForegroundWindow()!=foreground)return false;
+        var focused=AutomationElement.FocusedElement;
+        if(focused==null||focused.Current.IsPassword||!Automation.Compare(focused,element)||!focused.TryGetCurrentPattern(TextPattern.Pattern,out var p)||p is not TextPattern t||!Editable(focused,t))return false;
+        var observed=t.DocumentRange.GetText(50001);
+        if (!pendingPlaceholder && !hasWritten && IsRichEditor(element) &&
+            GetRange(t,out int la,out int lb) && la==lb &&
+            TryReconcileMovedSeparator(baseline,start,end,pendingText,observed,la))
+        {
+            start=end=baseline.Length;expected=observed;Inserted=pendingText;hasWritten=true;writeUncertain=false;
+            pendingText=pendingExpected=null;DeliveryLog.Write("apply:moved-separator-reconciled");return true;
+        }
+        bool removedPlaceholder=pendingPlaceholder&&Equivalent(observed,pendingText)&&GetRange(t,out int ca,out int cb)&&ca==pendingText.Length&&cb==ca;
+        if(pendingPlaceholder && !hasWritten && !removedPlaceholder && !Equivalent(observed,pendingExpected) && TryConfirmPlaceholderTail(t,observed,pendingText)) return true;
+        if(removedPlaceholder||Equivalent(observed,pendingExpected))
+        {
+            if(removedPlaceholder){baseline="";start=end=0;}
+            expected=observed;Inserted=pendingText;hasWritten=true;writeUncertain=false;
+            pendingText=pendingExpected=null;DeliveryLog.Write("apply:reconciled");return true;
+        }
+        // Rich editors may discard their single trailing structural separator
+        // after appending at the caret just before it. The full inserted text
+        // must match and the caret must be exactly at its end.
+        if (!pendingPlaceholder && IsRichEditor(element) &&
+            GetRange(t,out int ea,out int eb) && ea==eb &&
+            TryReconcileTrailingSeparator(baseline,start,end,pendingText,observed,ea,out var actualBaseline))
+        {
+            baseline=actualBaseline; expected=observed; Inserted=pendingText;
+            hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;
+            DeliveryLog.Write("apply:trailing-separator-reconciled");return true;
+        }
+        // Never resend a partially observed long input: the original input may still be queued.
+        if(pendingLongWrite)return false;
+        // Some rich editors normalize one trailing separator of the existing
+        // draft when text is first appended. Accept only an exact, uniquely
+        // bounded result with the caret at the end and no changes elsewhere.
+        if (!hasWritten && !pendingPlaceholder && IsRichEditor(element) &&
+            GetRange(t,out int ra,out int rb) && ra==rb &&
+            TryRebaseInitialAppend(baseline,start,end,pendingText,observed,ra,out var rebased))
+        {
+            baseline=rebased;start=end=rebased.Length;expected=observed;Inserted=pendingText;
+            hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;
+            DeliveryLog.Write("apply:boundary-reconciled");return true;
+        }
+        // If exactly one requested character never appeared on the initial write,
+        // adopt only the verified observed text. The next write repairs our own range,
+        // not the surrounding draft. Never guess when the surrounding text changed.
+        if (!hasWritten && !pendingPlaceholder &&
+            GetRange(t,out int ma,out int mb) && ma==mb &&
+            TryConfirmInitialMissingCharacter(baseline,start,end,pendingText,observed,ma,out var partialInitial))
+        {
+            expected=observed;Inserted=partialInitial;hasWritten=true;writeUncertain=false;
+            pendingText=pendingExpected=null;DeliveryLog.Write("apply:initial-missing-character-reconciled");return true;
+        }
+        // A partial native insert may be confirmed later. Only adopt text that is
+        // an exact growing prefix of our requested insertion, with untouched
+        // surrounding content and the caret at the verified end.
+        var before=pendingPlaceholder?"":baseline[..start];
+        var after=pendingPlaceholder?"":baseline[end..];
+        if(observed.Length<before.Length+after.Length||!Equivalent(observed[..before.Length],before)||!Equivalent(observed[(observed.Length-after.Length)..],after))return false;
+        var middle=observed.Substring(before.Length,observed.Length-before.Length-after.Length);
+        if(middle.Length<=Inserted.Length||middle.Length>=pendingText.Length||!Equivalent(middle,pendingText[..middle.Length])||!Equivalent(middle[..Inserted.Length],Inserted))return false;
+        if(!GetRange(t,out int a,out int b)||a!=before.Length+middle.Length||b!=a)return false;
+        if(pendingPlaceholder){baseline="";start=end=0;}
+        expected=observed;Inserted=pendingText[..middle.Length];hasWritten=true;writeUncertain=false;
+        pendingText=pendingExpected=null;DeliveryLog.Write("apply:partial-reconciled");return true;
+    }
+    private bool TryConfirmPlaceholderTail(TextPattern t,string observed,string text)
+    {
+        // Chromium/Electron editors can expose a structural terminal line break
+        // after removing an accessible placeholder. Accept no other difference.
+        if (!IsRichEditor(element) || ForegroundWindow()!=foreground || !Automation.Compare(AutomationElement.FocusedElement,element)) return false;
+        string tail = observed.EndsWith("\r\n",StringComparison.Ordinal) ? "\r\n" : observed.EndsWith("\n",StringComparison.Ordinal) ? "\n" : "";
+        if(tail.Length==0 || !Equivalent(observed,text+tail) || !GetRange(t,out int a,out int b) || a!=text.Length || b!=a) return false;
+        baseline=tail;start=end=0;expected=observed;Inserted=text;hasWritten=true;writeUncertain=false;pendingText=pendingExpected=null;DeliveryLog.Write("apply:placeholder-linebreak-reconciled");return true;
+    }
+    private void LogConfirmationShape()
+    {
+        try {
+            var f=AutomationElement.FocusedElement;
+            if(f==null||f.Current.IsPassword||ForegroundWindow()!=foreground||!Automation.Compare(f,element)||!f.TryGetCurrentPattern(TextPattern.Pattern,out var p)||p is not TextPattern t||!Editable(f,t))return;
+            string observed=t.DocumentRange.GetText(50001);
+            bool range=GetRange(t,out int a,out int b);
+            int common=0;var want=pendingExpected??"";while(common<observed.Length&&common<want.Length&&Equivalent(observed[common].ToString(),want[common].ToString()))common++;
+            DeliveryLog.Write($"apply:shape-diff first={common} baseline-end-space={baseline.Length>0&&char.IsWhiteSpace(baseline[^1])} expected-end-space={want.Length>0&&char.IsWhiteSpace(want[^1])} requested-start-space={pendingText?.Length>0&&char.IsWhiteSpace(pendingText[0])}");
+            DeliveryLog.Write($"apply:shape original={baseline.Length} expected={pendingExpected?.Length??0} observed={observed.Length} requested={pendingText?.Length??0} inserted={Inserted.Length} placeholder={pendingPlaceholder} structuralEmpty={IsStructuralEmpty(baseline)} caret={(range?a:-1)}:{(range?b:-1)} terminalLf={observed.EndsWith("\n")} exactRequested={pendingText!=null&&Equivalent(observed.TrimEnd('\r','\n'),pendingText)}");
+        }catch{}
+    }
+    internal static bool TryRebaseInitialAppend(string original,int a,int b,string requested,string actual,int caret,out string rebased)
+    {
+        rebased="";
+        if(a!=b||b!=original.Length||original.Length==0||requested.Length==0||caret!=actual.Length)return false;
+        if(original[^1] is not (' ' or '\u00a0' or '\n' or '\r'))return false;
+        var prefix=original[..^1];
+        if((prefix.Length==0||!char.IsWhiteSpace(prefix[^1]))&&!char.IsWhiteSpace(requested[0]))return false;
+        if(!Equivalent(actual,prefix+requested))return false;
+        rebased=actual[..prefix.Length];return true;
+    }
+    internal static bool TryConfirmInitialMissingCharacter(string original,int a,int b,string requested,string actual,int caret,out string inserted)
+    {
+        inserted="";
+        if(a!=b||a<0||b>original.Length||requested.Length<2||actual.Length!=original.Length+requested.Length-1||caret!=a+requested.Length-1)return false;
+        if(!Equivalent(actual[..a],original[..a])||!Equivalent(actual[caret..],original[b..]))return false;
+        var middle=actual[a..caret];
+        int difference=0;while(difference<middle.Length&&Equivalent(middle[difference].ToString(),requested[difference].ToString()))difference++;
+        if(char.IsSurrogate(requested[difference])||!Equivalent(middle,requested.Remove(difference,1)))return false;
+        inserted=middle;return true;
+    }
+    internal static bool TryReconcileMovedSeparator(string original,int a,int b,string requested,string actual,int caret)
+    {
+        return original.Length>0 && a==b && b==original.Length-1 &&
+            char.IsWhiteSpace(original[^1]) && requested.Length>0 &&
+            caret==actual.Length && Equivalent(actual,original+requested);
+    }
+    internal static bool TryReconcileTrailingSeparator(string original,int a,int b,string requested,string actual,int caret,out string actualBaseline)
+    {
+        actualBaseline="";
+        if(a<0||b<a||b!=original.Length-1||requested.Length==0||caret!=a+requested.Length||caret!=actual.Length)return false;
+        if(original[^1] is not (' ' or '\u00a0' or '\r' or '\n'))return false;
+        if(!Equivalent(actual,original[..a]+requested))return false;
+        actualBaseline=original[..^1];return true;
+    }
+    internal static bool IsStructuralEmpty(string value) => value.Length <= 8 && value.All(c=>c is '\r' or '\n' or '\u200b' or '\ufeff' or '\u2060');
+    private static bool Equivalent(string actual, string expected) => actual.Replace('\u00a0', ' ') == expected.Replace('\u00a0', ' ');
+    private bool WaitForExactSelection(int a,int b,out TextPattern? confirmed)
+    {
+        confirmed=null;int seenA=-1,seenB=-1;long deadline=Environment.TickCount64+600;
+        do {
+            if(!Snapshot(out var current)||current==null)return false;
+            if(GetRange(current,out seenA,out seenB)&&seenA==a&&seenB==b){confirmed=current;return true;}
+            Thread.Sleep(25);
+        }while(Environment.TickCount64<deadline);
+        DeliveryLog.Write($"apply:selection-shape wanted={a}:{b} observed={seenA}:{seenB}");
+        return false;
+    }
+    private bool SelectCorrectionRange(TextPattern t,int a,int b)
+    {
+        var selections=t.GetSelection();
+        if(selections.Length!=1 || !GetRange(t,out int ca,out int cb) || ca!=b || cb!=b)return false;
+        var range=selections[0].Clone();
+        if(range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start,TextUnit.Character,a-b)!=a-b)return false;
+        var before=t.DocumentRange.Clone();
+        before.MoveEndpointByRange(TextPatternRangeEndpoint.End,range,TextPatternRangeEndpoint.Start);
+        if(before.GetText(50001).Length!=a || !Equivalent(range.GetText(50001),expected[a..b]))return false;
+        range.Select();
+        return true;
+    }
+    private void RestoreCorrectionCaret(int a,int b)
+    {
+        try
+        {
+            // Only collapse the selection we just attempted, in the unchanged
+            // focused draft. Never modify text or follow a changed focus.
+            if(!Snapshot(out var t)||t==null||!GetRange(t,out int ca,out int cb)
+                || ca==cb || cb!=b || Math.Abs(ca-a)>1)return;
+            var selection=t.GetSelection();
+            if(selection.Length!=1)return;
+            var caret=selection[0].Clone();
+            caret.MoveEndpointByRange(TextPatternRangeEndpoint.Start,caret,TextPatternRangeEndpoint.End);
+            caret.Select();
+            DeliveryLog.Write("apply:correction-selection-restored");
+        }catch{}
+    }
+    private static bool SelectRange(TextPattern t, int a, int b)
+    {
+        var doc = t.DocumentRange;
+        var range = doc.Clone(); range.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
+        if (b != 0 && range.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character, b) != b) return false;
+        if (a != 0 && range.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, a) != a) return false;
+        // UIA's Character unit is not always UTF-16; verify both endpoints before selecting.
+        var before = doc.Clone(); before.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.Start);
+        var through = doc.Clone(); through.MoveEndpointByRange(TextPatternRangeEndpoint.End, range, TextPatternRangeEndpoint.End);
+        if (before.GetText(50001).Length != a || through.GetText(50001).Length != b) return false;
+        range.Select(); return true;
+    }
+    private static class NativeText
+    {
+        [StructLayout(LayoutKind.Sequential)] private struct INPUT { internal uint Type; internal INPUTUNION Union; }
+        [StructLayout(LayoutKind.Explicit)] private struct INPUTUNION { [FieldOffset(0)] internal KEYBDINPUT Keyboard; [FieldOffset(0)] internal MOUSEINPUT Mouse; }
+        [StructLayout(LayoutKind.Sequential)] private struct KEYBDINPUT { internal ushort Vk, Scan; internal uint Flags, Time; internal UIntPtr Extra; }
+        [StructLayout(LayoutKind.Sequential)] private struct MOUSEINPUT { internal int X, Y; internal uint MouseData, Flags, Time; internal UIntPtr Extra; }
+        [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, INPUT[] inputs, int cbSize);
+        [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+        internal static bool PreparePaste(string text,out uint sequence)
+        {
+            uint prepared=0;var thread=new Thread(() =>
+            {
+                try { System.Windows.Clipboard.SetText(text); prepared=GetClipboardSequenceNumber(); }
+                catch { }
+            });
+            thread.SetApartmentState(ApartmentState.STA);thread.IsBackground=true;thread.Start();thread.Join();
+            sequence=prepared;return prepared!=0;
+        }
+        internal static bool Paste(uint sequence)
+        {
+            if(GetClipboardSequenceNumber()!=sequence)return false;
+            var inputs=new INPUT[4];
+            ushort[] keys={0x11,0x56,0x56,0x11};
+            for(int i=0;i<inputs.Length;i++)inputs[i]=new INPUT{Type=1,Union=new INPUTUNION{Keyboard=new KEYBDINPUT{Vk=keys[i],Flags=i>=2?2u:0u}}};
+            return SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<INPUT>())==inputs.Length;
+        }
+        internal static bool Send(string text)
+        {
+            if (text.Length > 50000) return false;
+            var inputs = new INPUT[text.Length * 2]; for (int i = 0; i < text.Length; i++) { inputs[i * 2] = new INPUT { Type = 1, Union = new INPUTUNION { Keyboard = new KEYBDINPUT { Scan = text[i], Flags = 4 } } }; inputs[i * 2 + 1] = new INPUT { Type = 1, Union = new INPUTUNION { Keyboard = new KEYBDINPUT { Scan = text[i], Flags = 6 } } }; }
+            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>()) == inputs.Length;
+        }
+    }
+}

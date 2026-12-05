@@ -1,0 +1,142 @@
+using Microsoft.Win32;
+using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace SparkSay;
+
+internal sealed record ReplacementRule(string From, string To);
+
+internal sealed class UserSettings
+{
+    private static readonly string FilePath = Path.Combine(ModelFiles.Root, "settings.json");
+    private static readonly string[] SupportedEffects = ["Lightning", "Fire", "Ice", "Metal", "Stardust", "None"];
+
+    public string Language { get; set; } = "";
+    public string ModelId { get; set; } = "tinyasr";
+    public bool KeepHistory { get; set; } = true;
+    public string Hotkey { get; set; } = "Ctrl+Shift+Space";
+    public bool PushToTalk { get; set; }
+    public bool InsertAfterDictation { get; set; }
+    public bool OverlayAtTop { get; set; }
+    public bool ShowTranscript { get; set; } = true; public bool ShowWave { get; set; } = true;
+    public string Effect { get; set; } = "Lightning";
+    public double EffectOpacity { get; set; } = 0.8;
+    public double EffectScale { get; set; } = 1.0;
+    public bool LaunchAtLogin { get; set; }
+    public bool ShowTaskbar { get; set; } = true;
+    public bool DarkTheme { get; set; } = true; public string Theme { get; set; } = "system";
+    public List<ReplacementRule> Dictionary { get; set; } = new();
+
+    internal static UserSettings Load() => Load(FilePath);
+    internal static UserSettings Load(string path)
+    {
+        var settings = LocalJson.Read<UserSettings>(path) ?? new UserSettings();
+        settings.Normalize();
+        return settings;
+    }
+
+    internal void Save() => Save(FilePath);
+    internal void Save(string path)
+    {
+        Normalize();
+        LocalJson.Write(path, this);
+    }
+
+    private void Normalize()
+    {
+        if (Theme is not ("system" or "light" or "dark")) Theme = "system"; if (Language is not ("" or "ru" or "en" or "uk")) Language = "";
+        if (string.IsNullOrWhiteSpace(ModelId)) ModelId = "tinyasr";
+        if (string.IsNullOrWhiteSpace(Hotkey)) Hotkey = "Ctrl+Shift+Space";
+        if (!SupportedEffects.Contains(Effect, StringComparer.OrdinalIgnoreCase)) Effect = "Lightning";
+        else Effect = SupportedEffects.First(e => string.Equals(e, Effect, StringComparison.OrdinalIgnoreCase));
+        EffectOpacity = double.IsFinite(EffectOpacity) ? Math.Clamp(EffectOpacity, 0, 1) : 0.8;
+        EffectScale = double.IsFinite(EffectScale) ? Math.Clamp(EffectScale, 0.25, 2) : 1.0;
+        Dictionary = (Dictionary ?? [])
+            .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From) && r.To != null)
+            .Select(r => new ReplacementRule(r.From.Trim(), r.To))
+            .Where(r => r.From.Length <= 200 && r.To.Length <= 2000)
+            .DistinctBy(r => r.From, StringComparer.OrdinalIgnoreCase)
+            .Take(250)
+            .ToList();
+    }
+
+    internal string ApplyDictionary(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 }) return text;
+        // Match complete words/phrases, favor longer rules, substitute once (not recursively).
+        var rules = Dictionary
+            .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From) && r.To != null)
+            .DistinctBy(r => r.From, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(r => r.From.Length)
+            .Take(250)
+            .ToArray();
+        if (rules.Length == 0) return text;
+        var bySource = rules.ToDictionary(r => r.From, r => r.To, StringComparer.OrdinalIgnoreCase);
+        var alternatives = string.Join("|", rules.Select(r => Regex.Escape(r.From)));
+        try
+        {
+            return Regex.Replace(text, @"(?<![\p{L}\p{M}\p{N}_])(?:" + alternatives + @")(?![\p{L}\p{M}\p{N}_])",
+                m => bySource.TryGetValue(m.Value, out var replacement) ? replacement : m.Value,
+                RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
+        }
+        catch (RegexMatchTimeoutException) { return text; }
+    }
+
+    // Invoke only after an explicit change in the application's settings.
+    internal void SetLaunchAtLogin(bool enabled)
+    {
+        const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        using var run = Registry.CurrentUser.CreateSubKey(key, writable: true);
+        if (enabled)
+        {
+            var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
+            run.SetValue("SparkSay", "\"" + executable + "\" --background", RegistryValueKind.String);
+        }
+        else
+        {
+            run.DeleteValue("SparkSay", throwOnMissingValue: false);
+        }
+        LaunchAtLogin = enabled;
+        Save();
+    }
+}
+
+internal static class LocalJson
+{
+    private const long MaximumFileBytes = 4 * 1024 * 1024;
+
+    internal static T? Read<T>(string path) where T : class
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length > MaximumFileBytes) return null;
+            using var file = info.OpenRead();
+            return JsonSerializer.Deserialize<T>(file);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (JsonException) { return null; }
+    }
+
+    internal static void Write<T>(string path, T value)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                JsonSerializer.Serialize(stream, value);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+}
+

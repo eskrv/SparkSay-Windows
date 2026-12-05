@@ -1,0 +1,17 @@
+**/bin/
+**/obj/
+vendor/tinyasr/target/
+verification/candidate/
+verification/publish*/
+verification/BrowserSmoke/profile-*/
+qa-overlay/artifacts/
+wave-build/
+release/
+*.tzf
+*.onnx
+*.dll
+*.exe
+*.zip
+*.wav
+*.lnk
+*.tmp
