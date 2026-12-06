@@ -269,29 +269,32 @@ public partial class MainWindow : Window
         if (candidate == "RightAlt" && MessageBox.Show("Правая Alt также может работать как AltGr. Системное действие сохранится. Использовать её для диктовки?", "SparkSay", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         TryChangeShortcut(candidate, HoldMode.IsChecked==true);
     }
-    private Key? modifierCandidate;
-    private static bool SingleModifier(Key key)=>key is Key.LeftAlt or Key.RightAlt or Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift;
+    // Modifiers pressed during capture with no other key: one gives a standalone
+    // key (LeftCtrl), two or more give a modifier-only chord (Ctrl+Win).
+    private Key? modifierCandidate; private ModifierKeys modifierCombo;
+    private static ModifierKeys ModifierOf(Key key)=>key switch{Key.LeftCtrl or Key.RightCtrl=>ModifierKeys.Control,Key.LeftAlt or Key.RightAlt=>ModifierKeys.Alt,Key.LeftShift or Key.RightShift=>ModifierKeys.Shift,Key.LWin or Key.RWin=>ModifierKeys.Windows,_=>ModifierKeys.None};
+    private static string ChordName(ModifierKeys m,string? key){var names=new List<string>();if(m.HasFlag(ModifierKeys.Control))names.Add("Ctrl");if(m.HasFlag(ModifierKeys.Alt))names.Add("Alt");if(m.HasFlag(ModifierKeys.Shift))names.Add("Shift");if(m.HasFlag(ModifierKeys.Windows))names.Add("Win");if(key!=null)names.Add(key);return string.Join("+",names);}
     private void CaptureShortcut(object s,KeyEventArgs e)
     {
         if(busy||recording!=null)return;
         e.Handled=true;var key=e.Key==Key.System?e.SystemKey:e.Key;
         if(key==Key.Escape){modifierCandidate=null;NavSettings.Focus();HotkeyStatus.Text="";return;}
-        if(SingleModifier(key)){if(!e.IsRepeat)modifierCandidate=modifierCandidate==null?key:null;return;}
-        modifierCandidate=null;
-        if(key is Key.LWin or Key.RWin)return;
+        if(ModifierOf(key) is var flag && flag!=ModifierKeys.None){if(!e.IsRepeat){if(modifierCombo==ModifierKeys.None)modifierCandidate=key;modifierCombo|=flag;if(modifierCombo.HasFlag(ModifierKeys.Windows))GlobalHotkey.SendMenuMask();}return;}
+        modifierCandidate=null;modifierCombo=ModifierKeys.None;
         if(Keyboard.Modifiers==ModifierKeys.None && key is >= Key.F1 and <= Key.F11){TryChangeShortcut(key.ToString(),HoldMode.IsChecked==true);return;}
         var m=Keyboard.Modifiers;if(m==ModifierKeys.None){HotkeyStatus.Text="Нажмите модификатор или сочетание.";return;}
-        var names=new List<string>();if(m.HasFlag(ModifierKeys.Control))names.Add("Ctrl");if(m.HasFlag(ModifierKeys.Alt))names.Add("Alt");if(m.HasFlag(ModifierKeys.Shift))names.Add("Shift");if(m.HasFlag(ModifierKeys.Windows))names.Add("Win");names.Add(key.ToString());
-        TryChangeShortcut(string.Join("+",names),HoldMode.IsChecked==true);
+        TryChangeShortcut(ChordName(m,key.ToString()),HoldMode.IsChecked==true);
     }
     private void CaptureShortcutReleased(object s,KeyEventArgs e)
     {
         var key=e.Key==Key.System?e.SystemKey:e.Key;
-        if(modifierCandidate!=key)return;
-        e.Handled=true;modifierCandidate=null;
-        TryChangeShortcut(key.ToString(),HoldMode.IsChecked==true);
+        if(modifierCombo==ModifierKeys.None||(modifierCombo&ModifierOf(key))==0)return;
+        e.Handled=true;var combo=modifierCombo;var single=modifierCandidate;modifierCandidate=null;modifierCombo=ModifierKeys.None;
+        if(combo!=ModifierOf(single??Key.None)){TryChangeShortcut(ChordName(combo,null),HoldMode.IsChecked==true);return;}
+        if(single is Key.LWin or Key.RWin){HotkeyStatus.Text="Win отдельно занята Windows. Добавьте к ней Ctrl, Alt или Shift.";return;}
+        TryChangeShortcut(single!.Value.ToString(),HoldMode.IsChecked==true);
     }
-    private void CancelCapture(object s,KeyboardFocusChangedEventArgs e){modifierCandidate=null;}
+    private void CancelCapture(object s,KeyboardFocusChangedEventArgs e){modifierCandidate=null;modifierCombo=ModifierKeys.None;}
     private void TryChangeShortcut(string candidate, bool hold)
     {
         if (hotkey == null || !GlobalHotkey.TryParse(candidate, out var mods, out var vk)) { HotkeyStatus.Text = "Некорректное сочетание."; return; }

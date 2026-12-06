@@ -10,19 +10,45 @@ internal readonly record struct HotkeyChord(uint Modifiers, uint Key)
     internal const uint Alt = 1, Ctrl = 2, Shift = 4, Win = 8;
     internal const uint RightAlt = 0xA5;
     internal bool IsStandaloneModifier => Modifiers == 0 && Key is >= 0xA0 and <= 0xA5;
+    // Two or more modifiers with no other key, such as Ctrl+Win. Windows cannot
+    // register these, so they are polled like a standalone modifier.
+    internal bool IsModifierOnly => Key == 0 && Modifiers is > 0 and <= 15 && System.Numerics.BitOperations.PopCount(Modifiers) >= 2;
+    internal bool IsPolled => IsStandaloneModifier || IsModifierOnly;
+    // Releasing Win or Alt on its own opens Start or the menu bar.
+    internal bool NeedsMenuMask => IsModifierOnly && (Modifiers & (Win | Alt)) != 0;
     internal uint MessageValue => (Key << 16) | Modifiers;
 
-    internal bool IsValid => IsStandaloneModifier || (Modifiers == 0 && Key is >= 0x70 and <= 0x7A) ||
+    internal bool IsValid => IsStandaloneModifier || IsModifierOnly || (Modifiers == 0 && Key is >= 0x70 and <= 0x7A) ||
         (Modifiers is > 0 and <= 15 && Key is > 0 and <= 0xFE &&
         Key is not (0x10 or 0x11 or 0x12 or 0x5B or 0x5C or 0x7B or
             0xA0 or 0xA1 or 0xA2 or 0xA3 or 0xA4 or 0xA5));
 
     internal bool IsDown(Func<int, bool> isDown) =>
-        isDown((int)Key) &&
+        (Key == 0 || isDown((int)Key)) &&
         ((Modifiers & Alt) == 0 || isDown(0x12)) &&
         ((Modifiers & Ctrl) == 0 || isDown(0x11)) &&
         ((Modifiers & Shift) == 0 || isDown(0x10)) &&
         ((Modifiers & Win) == 0 || isDown(0x5B) || isDown(0x5C));
+
+    // Keys that belong to the chord itself, including left/right and generic variants.
+    internal bool Covers(int vk)
+    {
+        if (Key != 0 && vk == Key) return true;
+        if (Key is 0xA0 or 0xA1 && vk == 0x10 || Key is 0xA2 or 0xA3 && vk == 0x11 || Key is 0xA4 or 0xA5 && vk == 0x12) return true;
+        return (Modifiers & Shift) != 0 && vk is 0x10 or 0xA0 or 0xA1 ||
+            (Modifiers & Ctrl) != 0 && vk is 0x11 or 0xA2 or 0xA3 ||
+            (Modifiers & Alt) != 0 && vk is 0x12 or 0xA4 or 0xA5 ||
+            (Modifiers & Win) != 0 && vk is 0x5B or 0x5C;
+    }
+
+    private static uint ModifierValue(string part) => part.ToUpperInvariant() switch
+    {
+        "ALT" => Alt,
+        "CTRL" or "CONTROL" => Ctrl,
+        "SHIFT" => Shift,
+        "WIN" or "WINDOWS" => Win,
+        _ => 0
+    };
 
     internal static bool TryParse(string? text, out HotkeyChord chord)
     {
@@ -39,18 +65,17 @@ internal readonly record struct HotkeyChord(uint Modifiers, uint Key)
         uint modifiers = 0;
         foreach (string part in parts.SkipLast(1))
         {
-            uint value = part.ToUpperInvariant() switch
-            {
-                "ALT" => Alt,
-                "CTRL" or "CONTROL" => Ctrl,
-                "SHIFT" => Shift,
-                "WIN" or "WINDOWS" => Win,
-                _ => 0
-            };
+            uint value = ModifierValue(part);
             if (value == 0 || (modifiers & value) != 0) return false;
             modifiers |= value;
         }
         string keyName = parts[^1];
+        if (ModifierValue(keyName) is var lastModifier && lastModifier != 0)
+        {
+            if ((modifiers & lastModifier) != 0) return false;
+            chord = new(modifiers | lastModifier, 0);
+            return chord.IsValid;
+        }
         if (!Enum.GetNames<Key>().Contains(keyName, StringComparer.OrdinalIgnoreCase) ||
             !Enum.TryParse<Key>(keyName, true, out var key) ||
             key is System.Windows.Input.Key.None or System.Windows.Input.Key.System or System.Windows.Input.Key.ImeProcessed or System.Windows.Input.Key.DeadCharProcessed)
@@ -65,8 +90,10 @@ internal interface IHotkeyPlatform
     bool Register(int id, HotkeyChord chord);
     bool Unregister(int id);
     bool IsDown(int vk);
-    // True while any key or mouse button other than `key` itself is down.
-    bool AnyOtherKeyDown(int key);
+    // True while any key or mouse button outside the chord is down.
+    bool AnyOtherKeyDown(HotkeyChord chord);
+    // Keeps a Win or Alt release from opening Start or the menu bar.
+    void MaskMenu();
 }
 
 // Only one registered chord at a time. A standalone modifier is opt-in and polls
@@ -86,7 +113,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
     private bool holdMode, held, armed, disposed; private bool dedicated;
     private bool tapping; private long pressedAt;
     internal string LastError { get; private set; } = "";
-    internal bool ShouldPoll => !disposed && !dedicated && (held || active?.IsStandaloneModifier == true);
+    internal bool ShouldPoll => !disposed && !dedicated && (held || active?.IsPolled == true);
     internal event Action? Pressed;
     internal event Action? Released;
     // The hold that just started belongs to a shortcut; discard its dictation.
@@ -103,12 +130,12 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
         if (held) return Fail("Сначала отпустите горячую клавишу.");
         if (active == chord)
         {
-            holdMode = pushToTalk; tapping = false; if(chord.IsStandaloneModifier)armed=!platform.IsDown((int)chord.Key);
+            holdMode = pushToTalk; tapping = false; if(chord.IsPolled)armed=!chord.IsDown(platform.IsDown);
             return true;
         }
 
         int? newId = null;
-        if (!chord.IsStandaloneModifier)
+        if (!chord.IsPolled)
         {
             int id = nextId;
             nextId = nextId == MaxId ? FirstId : nextId + 1;
@@ -126,7 +153,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
         activeId = newId;
         holdMode = pushToTalk;
         tapping = false;
-        armed = !chord.IsStandaloneModifier || !platform.IsDown((int)chord.Key);
+        armed = !chord.IsPolled || !chord.IsDown(platform.IsDown);
         return true;
     }
 
@@ -156,7 +183,6 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
     internal void Tick()
     {
         if (disposed || dedicated || active is not HotkeyChord chord) return;
-        int key = (int)chord.Key;
         if (held)
         {
             if (!chord.IsDown(platform.IsDown))
@@ -165,7 +191,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
                 armed = true;
                 if (holdMode) Released?.Invoke();
             }
-            else if (chord.IsStandaloneModifier && holdMode && now() - pressedAt <= ChordWindow && platform.AnyOtherKeyDown(key))
+            else if (chord.IsPolled && holdMode && now() - pressedAt <= ChordWindow && platform.AnyOtherKeyDown(chord))
             {
                 // The modifier turned out to be part of a shortcut; wait for its release.
                 held = false;
@@ -173,9 +199,9 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
                 Cancelled?.Invoke();
             }
         }
-        else if (chord.IsStandaloneModifier)
+        else if (chord.IsPolled)
         {
-            if (!platform.IsDown(key))
+            if (!chord.IsDown(platform.IsDown))
             {
                 bool tapped = tapping && now() - pressedAt <= TapLimit;
                 tapping = false;
@@ -186,12 +212,13 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
             {
                 armed = false;
                 // Joining keys that are already down makes it a chord, not a dictation key.
-                if (platform.AnyOtherKeyDown(key)) return;
+                if (platform.AnyOtherKeyDown(chord)) return;
+                if (chord.NeedsMenuMask) platform.MaskMenu();
                 pressedAt = now();
                 if (holdMode) { held = true; Pressed?.Invoke(); }
                 else tapping = true;
             }
-            else if (tapping && platform.AnyOtherKeyDown(key)) tapping = false;
+            else if (tapping && platform.AnyOtherKeyDown(chord)) tapping = false;
         }
     }
 
@@ -302,6 +329,12 @@ internal sealed class GlobalHotkey : IDisposable
         if (!source.IsDisposed) source.RemoveHook(Hook);
     }
 
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte vk, byte scan, uint flags, nint extra);
+    // An unassigned key (as other hotkey tools do): Start and the menu bar
+    // open on a Win or Alt release only when nothing was pressed with it.
+    internal static void SendMenuMask() { keybd_event(0xE8, 0, 0, 0); keybd_event(0xE8, 0, 2, 0); }
+
     private sealed class Win32HotkeyPlatform(nint hwnd) : IHotkeyPlatform
     {
         private const uint ModNoRepeat = 0x4000;
@@ -318,13 +351,13 @@ internal sealed class GlobalHotkey : IDisposable
             RegisterHotKey(hwnd, id, chord.Modifiers | ModNoRepeat, chord.Key);
         public bool Unregister(int id) => UnregisterHotKey(hwnd, id);
         public bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
-        public bool AnyOtherKeyDown(int key)
+        public void MaskMenu() => SendMenuMask();
+        public bool AnyOtherKeyDown(HotkeyChord chord)
         {
-            // The generic virtual key mirrors its left and right variants.
-            int generic = key is 0xA0 or 0xA1 ? 0x10 : key is 0xA2 or 0xA3 ? 0x11 : key is 0xA4 or 0xA5 ? 0x12 : 0;
+            int key = (int)chord.Key;
             for (int vk = 1; vk < 0xFF; vk++)
             {
-                if (vk == key || vk == generic) continue;
+                if (chord.Covers(vk)) continue;
                 // AltGr arrives as right Alt together with a synthetic left Ctrl.
                 if (key == 0xA5 && vk is 0xA2 or 0x11) continue;
                 // Reserved codes, and VK_PACKET, which carries injected text rather than a key.

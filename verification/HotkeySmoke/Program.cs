@@ -127,6 +127,35 @@ Console.WriteLine("Hotkey parsing, toggle/hold, release, conflicts, right Alt po
     Console.WriteLine("Standalone modifier solo tap, chord rejection and hold cancel passed.");
 }
 
+// Ctrl+Win: a modifier-only chord, polled, never registered with Windows.
+{
+    var kb = new FakePlatform(); long now = 0;
+    using var pair = new HotkeyController(kb, () => now);
+    int p = 0, r = 0, c = 0; pair.Pressed += () => p++; pair.Released += () => r++; pair.Cancelled += () => c++;
+    var ctrlWin = Parse("Ctrl+Win");
+    Require(ctrlWin.IsModifierOnly && ctrlWin.Modifiers == 10 && ctrlWin.Key == 0 && ctrlWin.NeedsMenuMask, "Ctrl+Win parsed");
+    Require(Parse("win + ctrl") == ctrlWin, "order and case");
+    Require(Parse("Ctrl+Shift").IsModifierOnly && !Parse("Ctrl+Shift").NeedsMenuMask, "Ctrl+Shift");
+    foreach (string bad in new[] {"Win", "Ctrl+Ctrl", "Win+Win", "Ctrl+Win+Ctrl"})
+        Require(!HotkeyChord.TryParse(bad, out _), "invalid " + bad);
+    Require(pair.Configure(ctrlWin, true) && kb.Active.Count == 0 && pair.ShouldPoll, "Ctrl+Win hold polls");
+    kb.Down.UnionWith(new[] {0xA2, 0x11}); pair.Tick(); Require(p == 0, "Ctrl alone does not start");
+    kb.Down.Add(0x5B); pair.Tick(); Require(p == 1 && kb.Masks == 1, "Ctrl+Win starts and masks Start");
+    now += 2000; pair.Tick(); Require(r == 0, "still held");
+    kb.Down.Remove(0x5B); pair.Tick(); Require(r == 1, "releasing Win ends");
+    kb.Down.Clear(); pair.Tick();
+    kb.Down.UnionWith(new[] {0x5C, 0xA3, 0x11}); pair.Tick(); Require(p == 2, "right variants work");
+    now += 100; kb.Down.Add(0x27); pair.Tick(); Require(c == 1, "Ctrl+Win+Right (switch desktop) cancels");
+    kb.Down.Clear(); pair.Tick(); Require(r == 1, "no release after cancel");
+    kb.Down.UnionWith(new[] {0xA0, 0x10}); pair.Tick(); kb.Down.UnionWith(new[] {0xA2, 0x11, 0x5B}); pair.Tick();
+    Require(p == 2, "Shift held first: Ctrl+Shift+Win is not the chord");
+    kb.Down.Clear(); pair.Tick();
+    Require(pair.Configure(ctrlWin, false), "Ctrl+Win toggle");
+    kb.Down.UnionWith(new[] {0x5B, 0xA2, 0x11}); pair.Tick(); Require(p == 2, "toggle waits for release"); now += 150;
+    kb.Down.Clear(); pair.Tick(); Require(p == 3 && r == 1, "toggle tap fires on release");
+    Console.WriteLine("Modifier-only chord (Ctrl+Win) hold, tap, cancel and Start mask passed.");
+}
+
 // The dedicated key hook runs on its own thread and stops when asked.
 {
     var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -151,10 +180,11 @@ sealed class FakePlatform : IHotkeyPlatform
     public bool Unregister(int id) => Active.Remove(id);
     public bool IsDown(int vk) { Polled.Add(vk);return Down.Contains(vk); }
     public int ScansWhileUp {get;private set;}
-    public bool AnyOtherKeyDown(int key) {
-        if (!Down.Contains(key)) ScansWhileUp++;
-        int generic = key is 0xA0 or 0xA1 ? 0x10 : key is 0xA2 or 0xA3 ? 0x11 : key is 0xA4 or 0xA5 ? 0x12 : 0;
-        return Down.Any(vk => vk != key && vk != generic);
+    public int Masks {get;private set;}
+    public void MaskMenu() => Masks++;
+    public bool AnyOtherKeyDown(HotkeyChord chord) {
+        if (!chord.IsDown(Down.Contains)) ScansWhileUp++;
+        return Down.Any(vk => !chord.Covers(vk));
     }
 }
 
