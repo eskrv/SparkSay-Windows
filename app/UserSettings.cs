@@ -56,12 +56,16 @@ internal sealed class UserSettings
         EffectScale = double.IsFinite(EffectScale) ? Math.Clamp(EffectScale, 0.25, 2) : 1.0;
         Dictionary = (Dictionary ?? [])
             .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From) && r.To != null)
-            .Select(r => new ReplacementRule(r.From.Trim(), r.To))
+            .Select(r => new ReplacementRule(Plain(r.From).Trim(), Plain(r.To)))
             .Where(r => r.From.Length <= 200 && r.To.Length <= 2000)
             .DistinctBy(r => r.From, StringComparer.OrdinalIgnoreCase)
             .Take(250)
             .ToList();
     }
+
+    // Typed text must not carry Tab, Enter or other control keys: in a chat a line break
+    // in a replacement would send the message early. Each one becomes a space.
+    private static string Plain(string text) => text.Any(char.IsControl) ? new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()) : text;
 
     internal string ApplyDictionary(string text)
     {
@@ -79,12 +83,30 @@ internal sealed class UserSettings
         try
         {
             return Regex.Replace(text, @"(?<![\p{L}\p{M}\p{N}_])(?:" + alternatives + @")(?![\p{L}\p{M}\p{N}_])",
-                m => bySource.TryGetValue(m.Value, out var replacement) ? replacement : m.Value,
+                m => bySource.TryGetValue(m.Value, out var replacement) ? Plain(replacement) : m.Value,
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
         }
         catch (RegexMatchTimeoutException) { return text; }
     }
 
+    // After an update SparkSay runs from a new version folder, and older folders are
+    // removed. A login entry left pointing at a removed or older copy is moved to the
+    // running one. A missing entry is not recreated: the user may have removed it.
+    internal void RefreshLaunchAtLogin()
+    {
+        if (!LaunchAtLogin || Environment.ProcessPath is not { } executable) return;
+        const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        using var run = Registry.CurrentUser.OpenSubKey(key, writable: true);
+        if (run?.GetValue("SparkSay") is not string registered) return;
+        var expected = "\"" + executable + "\" --background";
+        if (string.Equals(registered, expected, StringComparison.OrdinalIgnoreCase)) return;
+        var target = registered.StartsWith('"') && registered.IndexOf('"', 1) is int end and > 1 ? registered[1..end] : registered;
+        var versions = Path.GetFullPath(Path.Combine(ModelFiles.Root, "Versions")) + Path.DirectorySeparatorChar;
+        bool stale;
+        try { stale = !File.Exists(target) || Path.GetFullPath(target).StartsWith(versions, StringComparison.OrdinalIgnoreCase); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { stale = true; }
+        if (stale) run.SetValue("SparkSay", expected, RegistryValueKind.String);
+    }
     // Invoke only after an explicit change in the application's settings.
     internal void SetLaunchAtLogin(bool enabled)
     {
@@ -119,7 +141,13 @@ internal static class LocalJson
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
-        catch (JsonException) { return null; }
+        catch (JsonException)
+        {
+            // The next save would replace the damaged file with defaults; keep a copy so
+            // dictionary rules and other values can still be recovered by hand.
+            try { File.Copy(path, path + ".bad", overwrite: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            return null;
+        }
     }
 
     internal static void Write<T>(string path, T value)

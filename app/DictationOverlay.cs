@@ -458,8 +458,9 @@ internal sealed class OverlayWindow : Window
 
     internal static ScreenRect CalculatePlacement(ScreenRect work, bool top, double width, double height, double dpi)
     {
-        int w = Math.Clamp((int)Math.Round(width * dpi), 1, work.Width);
-        int h = Math.Clamp((int)Math.Round(height * dpi), 1, work.Height);
+        // A work area can be momentarily empty while a monitor is reconfigured; Clamp would throw.
+        int w = Math.Clamp((int)Math.Round(width * dpi), 1, Math.Max(1, work.Width));
+        int h = Math.Clamp((int)Math.Round(height * dpi), 1, Math.Max(1, work.Height));
         int margin = Math.Clamp((int)Math.Round(32 * dpi), 0, Math.Max(0, work.Height - h));
         int x = work.Left + (work.Width - w) / 2;
         int y = top ? work.Top + margin : work.Bottom - h - margin;

@@ -230,6 +230,9 @@ internal sealed class GlobalHotkey : IDisposable
         controller.Pressed += () => Pressed?.Invoke();
         controller.Released += () => Released?.Invoke();
         controller.Cancelled += () => Cancelled?.Invoke();
+        // Keys released on the lock screen or a UAC prompt never reach the hook:
+        // a held dedicated key would keep recording behind the lock screen.
+        Microsoft.Win32.SystemEvents.SessionSwitch += SessionSwitched;
         timer.Tick += (_, _) => { controller.Tick(); RefreshTimer(); };
         source.AddHook(Hook);
     }
@@ -279,10 +282,21 @@ internal sealed class GlobalHotkey : IDisposable
         else timer.Stop();
     }
 
+    private void SessionSwitched(object? sender, Microsoft.Win32.SessionSwitchEventArgs e)
+    {
+        if (e.Reason is not (Microsoft.Win32.SessionSwitchReason.SessionLock or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect)) return;
+        source.Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (disposed) return;
+            if (dedicatedCtrl?.Release() == true) controller.DedicatedEdge(false);
+        }));
+    }
+
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
+        Microsoft.Win32.SystemEvents.SessionSwitch -= SessionSwitched;
         timer.Stop();
         dedicatedCtrl?.Dispose(); dedicatedCtrl = null; controller.Dispose();
         if (!source.IsDisposed) source.RemoveHook(Hook);

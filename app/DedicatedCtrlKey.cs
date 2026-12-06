@@ -18,13 +18,15 @@ internal sealed class DedicatedCtrlKey : IDisposable
     private readonly ManualResetEventSlim ready = new();
     private nint hook;
     private uint threadId;
-    private bool down, armed;
+    // `down` is written by the hook thread and by Release on the interface thread.
+    private volatile bool down; private bool armed;
     private volatile bool disposed;
     internal DedicatedCtrlKey(Dispatcher dispatcher, Action<bool> edge)
     {
         this.dispatcher=dispatcher; this.edge=edge; callback=OnKey;
         armed=(GetAsyncKeyState(RightCtrl)&0x8000)==0;
-        thread=new Thread(Run){IsBackground=true,Name="SparkSay right Ctrl hook"};
+        // Every keystroke in the system waits for this thread: it must not queue behind busy decoding threads.
+        thread=new Thread(Run){IsBackground=true,Name="SparkSay right Ctrl hook",Priority=ThreadPriority.Highest};
         thread.Start(); ready.Wait();
         if(hook==0)throw new InvalidOperationException("Cannot reserve Right Ctrl");
     }
@@ -56,6 +58,13 @@ internal sealed class DedicatedCtrlKey : IDisposable
         if(press&&!down){down=true;dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{if(!disposed)edge(true);}));}
         if(release&&down){down=false;dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>{if(!disposed)edge(false);}));}
         return 1;
+    }
+    // The release was not seen (the session was locked while the key was held).
+    // Returns true when the key was considered held.
+    internal bool Release()
+    {
+        if(disposed||!down)return false;
+        down=false;return true;
     }
     public void Dispose()
     {

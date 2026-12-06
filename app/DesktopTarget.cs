@@ -272,7 +272,13 @@ internal sealed class DesktopTarget
             if (!Snapshot(out t) || t == null || !GetRange(t, out a, out b) || a != writeStart || b != writeEnd) { if(hasWritten && writeStart!=writeEnd)RestoreCorrectionCaret(writeStart,writeEnd); DeliveryLog.Write("apply:pre-write-selection-changed"); return false; }
             if (ModifiersHeld())
             {
-                if (ForegroundWindow() != foreground || !PlainNativeEditor(element) || !element.TryGetCurrentPattern(ValuePattern.Pattern, out var vp) || vp is not ValuePattern value || value.Current.IsReadOnly || value.Current.Value != expected) return false;
+                if (ForegroundWindow() != foreground || !PlainNativeEditor(element) || !element.TryGetCurrentPattern(ValuePattern.Pattern, out var vp) || vp is not ValuePattern value || value.Current.IsReadOnly || value.Current.Value != expected)
+                {
+                    // Our own stale tail may be selected for a correction: do not leave it
+                    // for the user's next keystroke to overwrite.
+                    if (hasWritten && writeStart != writeEnd) RestoreCorrectionCaret(writeStart, writeEnd);
+                    return false;
+                }
                 writeUncertain = true; pendingText=text;pendingExpected=next;pendingPlaceholder=placeholder;pendingLongWrite=finalBatch || suffix.Length>80;
                 value.SetValue(next);
                 if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var tp) || tp is not TextPattern actual || actual.DocumentRange.GetText(50001) != next) return false;
@@ -290,12 +296,14 @@ internal sealed class DesktopTarget
             {
                 // A finalized dictation uses one ordinary paste into the verified field.
                 // Do not replay a paste if the editor cannot confirm it.
-                if (!NativeText.PreparePaste(suffix,out uint clipboardSequence,restorable:true) ||
-                    !Snapshot(out t) || t==null || !GetRange(t,out a,out b) ||
+                // If the user's clipboard cannot be kept, it is left alone and the text is typed.
+                bool pasteReady = NativeText.PreparePaste(suffix,out uint clipboardSequence,out bool clipboardKept,restorable:true);
+                if (!pasteReady && clipboardKept) { DeliveryLog.Write("apply:paste-not-confirmed"); return false; }
+                if (!Snapshot(out t) || t==null || !GetRange(t,out a,out b) ||
                     a!=writeStart || b!=writeEnd || ModifiersHeld() ||
-                    !NativeText.Paste(clipboardSequence))
+                    !(pasteReady ? NativeText.Paste(clipboardSequence) : NativeText.Send(suffix)))
                 { DeliveryLog.Write("apply:paste-not-confirmed"); return false; }
-                DeliveryLog.Write("apply:paste-sent");
+                DeliveryLog.Write(pasteReady ? "apply:paste-sent" : "apply:typed-clipboard-kept");
             }
             else if (!NativeText.Send(suffix)) { DeliveryLog.Write("apply:send-input-failed"); return false; }
             // A provider may report an old value briefly; wait only for exact known result.
@@ -522,7 +530,8 @@ internal sealed class DesktopTarget
         private static readonly object ClipboardGate=new();
         private static System.Windows.DataObject? savedClipboard; private static uint savedSequence;
         // Common formats are kept; Windows derives the plain-text and bitmap variants from them.
-        private static readonly string[] KeptFormats={"UnicodeText","HTML Format","Rich Text Format","FileDrop","DeviceIndependentBitmap","PNG"};
+        // "Preferred DropEffect" keeps a cut in Explorer a cut.
+        private static readonly string[] KeptFormats={"UnicodeText","HTML Format","Rich Text Format","FileDrop","Preferred DropEffect","DeviceIndependentBitmap","PNG"};
         private const long SnapshotBudget=16*1024*1024;
         private static void OnClipboardThread(Action action)
         {
@@ -555,14 +564,21 @@ internal sealed class DesktopTarget
             return kept>0?copy:null;
         }
         // `restorable` marks a transient paste into a verified field: the previous
-        // clipboard is remembered for FinishPaste and the text stays out of clipboard history.
-        internal static bool PreparePaste(string text,out uint sequence,bool restorable=false)
+        // clipboard is remembered for FinishPaste. `clipboardKept` is false when that
+        // content (a large screenshot, say) cannot be kept: the clipboard is then left
+        // untouched, and the caller types the text instead.
+        // Our text stays out of clipboard history and cloud sync either way.
+        internal static bool PreparePaste(string text,out uint sequence,bool restorable=false)=>PreparePaste(text,out sequence,out _,restorable);
+        internal static bool PreparePaste(string text,out uint sequence,out bool clipboardKept,bool restorable)
         {
-            uint prepared=0;System.Windows.DataObject? previous=null;
+            uint prepared=0;System.Windows.DataObject? previous=null;bool kept=true;
             OnClipboardThread(() =>
             {
-                if(!restorable){System.Windows.Clipboard.SetText(text);prepared=GetClipboardSequenceNumber();return;}
-                try { previous=Snapshot(); } catch { previous=null; }
+                if(restorable)
+                {
+                    try { previous=Snapshot(); } catch { previous=null; }
+                    if(previous==null){kept=false;return;}
+                }
                 var data=new System.Windows.DataObject();
                 data.SetData(System.Windows.DataFormats.UnicodeText,text);
                 foreach(var format in new[]{"ExcludeClipboardContentFromMonitorProcessing","CanIncludeInClipboardHistory","CanUploadToCloudClipboard"})
@@ -570,7 +586,7 @@ internal sealed class DesktopTarget
                 System.Windows.Clipboard.SetDataObject(data,true);prepared=GetClipboardSequenceNumber();
             });
             lock(ClipboardGate){savedClipboard=prepared!=0?previous:null;savedSequence=prepared;}
-            sequence=prepared;return prepared!=0;
+            sequence=prepared;clipboardKept=kept;return prepared!=0;
         }
         // After a confirmed paste the user's own clipboard content returns, unless
         // something else has replaced our text in the meantime.

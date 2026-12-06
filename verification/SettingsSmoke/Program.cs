@@ -26,6 +26,9 @@ try
     Require(settings.ApplyDictionary("Спарк Сей, Котёнок, кот. красный кот") == "SparkSay, Котёнок, cat. red cat", "Whole-word, case-insensitive, longest rule, nonrecursive");
     File.WriteAllText(preferences, "{");
     Require(UserSettings.Load(preferences).Language == "", "Corrupt settings fallback");
+    Require(File.ReadAllText(preferences + ".bad") == "{", "Corrupt settings kept beside the defaults");
+    settings.Dictionary = [new("новая строка", "\n"), new("таб", "a\tb")];
+    Require(settings.ApplyDictionary("раз новая строка два таб") == "раз   два a b", "Control characters in replacements become spaces");
     var stats = DictationStatistics.Load(statistics);
     stats.Record("Привет, мир!", TimeSpan.FromSeconds(2));
     stats.Record("    ", TimeSpan.FromSeconds(10));
@@ -53,6 +56,6 @@ finally
 {
     File.Delete(preferences);
     File.Delete(statistics);
-    Directory.Delete(folder);
+    Directory.Delete(folder, true);
 }
 

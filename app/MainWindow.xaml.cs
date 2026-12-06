@@ -24,14 +24,10 @@ public partial class MainWindow : Window
     {
         history = verification ? new() : LocalHistory.Load(); settings = verification ? new() : UserSettings.Load(); stats = verification ? new() : DictationStatistics.Load();
         InitializeComponent(); var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "-"; SidebarVersion.Text = "\u0412\u0435\u0440\u0441\u0438\u044f " + version; InstalledVersion.Text = "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u043d\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f: " + version; RefreshHistory(); RefreshModel(); RefreshStats(); ThemeChoice.SelectedIndex = settings.Theme == "dark" ? 2 : settings.Theme == "light" ? 1 : 0; SyncThemeSegments(); ApplyTheme(settings.Theme == "dark" || settings.Theme == "system" && SystemDark()); Navigate(DictationPage);
-        RecognitionLanguage.SelectedIndex = Array.IndexOf(new[] { "", "ru", "en", "uk" }, settings.Language);
-        KeepHistory.IsChecked = settings.KeepHistory; JournalEnabled.IsChecked = settings.KeepHistory; HotkeyText.Text = settings.Hotkey;
-        InsertionChoice.SelectedIndex = settings.InsertAfterDictation ? 1 : 0; RefreshInsertionDescription(); HoldMode.IsChecked = settings.PushToTalk; ToggleMode.IsChecked = !settings.PushToTalk; TopPanel.IsChecked = settings.OverlayAtTop;
-        ShowPreview.IsChecked = settings.ShowTranscript; ShowWave.IsChecked = settings.ShowWave; IndicatorChoice.SelectedIndex = settings.ShowWave && settings.ShowTranscript ? 2 : settings.ShowTranscript ? 1 : 0; PositionChoice.SelectedIndex = settings.OverlayAtTop ? 1 : 0; TaskbarToggle.IsChecked = settings.ShowTaskbar;
-        LoginToggle.IsChecked = settings.LaunchAtLogin; AutoUpdateToggle.IsChecked = settings.AutoUpdateCheck; ShowInTaskbar = settings.ShowTaskbar;
-        EffectChoice.SelectedIndex = Array.IndexOf(new[] { "Lightning", "Fire", "Ice", "Metal", "Stardust", "None" }, settings.Effect);
-        OpacitySlider.Value = settings.EffectOpacity; ScaleSlider.Value = settings.EffectScale;
-        RefreshDictionary(); loaded = true; RefreshShortcutHint(); previewTimer.Tick += (_, _) => DrainPreview(); demoClock.Tick += (_, _) => DemoTick();
+        HotkeyText.Text = settings.Hotkey; InsertionChoice.SelectedIndex = settings.InsertAfterDictation ? 1 : 0; RefreshInsertionDescription();
+        ShowSavedSettings(); ShowInTaskbar = settings.ShowTaskbar;
+        RefreshDictionary(); loaded = true;
+        if (!verification) { try { settings.RefreshLaunchAtLogin(); } catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { } } RefreshShortcutHint(); previewTimer.Tick += (_, _) => DrainPreview(); demoClock.Tick += (_, _) => DemoTick();
         if (verification) { Closed += (_, _) => overlay.Dispose(); return; }
         previewTimer.Start();
         // A newer version is looked for a few seconds after start, when nothing else is loading.
@@ -147,8 +143,9 @@ public partial class MainWindow : Window
     private void DeleteReplacement(object s, RoutedEventArgs e) { if (busy||recording!=null)return; if (ReplacementList.SelectedItem is ReplacementRule r) { settings.Dictionary.Remove(r); settings.Save(); RefreshDictionary(); } }
     private void RecognitionLanguageChanged(object s, SelectionChangedEventArgs e)
     {
-        if (!loaded || busy || recording != null) return;
-        settings.Language = (RecognitionLanguage.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        if (!loaded) return;
+        if (recording != null || busy && modelDownload == null) { ShowSavedSettings(); HotkeyStatus.Text = "Сначала завершите диктовку."; return; }
+        settings.Language =(RecognitionLanguage.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         settings.Save();
     }
     private void EffectSliderChanged(object s,RoutedPropertyChangedEventArgs<double> e) { if(loaded)SaveSettings(s,e); }
@@ -219,9 +216,29 @@ public partial class MainWindow : Window
         settings.Save();
     }
     private void IndicatorChanged(object s,SelectionChangedEventArgs e) { if(!loaded)return; TopPanel.IsChecked=PositionChoice.SelectedIndex==1; ShowWave.IsChecked=IndicatorChoice.SelectedIndex!=1; ShowPreview.IsChecked=IndicatorChoice.SelectedIndex!=0; SaveSettings(s,e); }
+    // The saved values, shown in the controls SaveSettings reads.
+    private void ShowSavedSettings()
+    {
+        bool wasLoaded = loaded; loaded = false;
+        try
+        {
+            RecognitionLanguage.SelectedIndex = Array.IndexOf(new[] { "", "ru", "en", "uk" }, settings.Language);
+            KeepHistory.IsChecked = settings.KeepHistory; JournalEnabled.IsChecked = settings.KeepHistory;
+            HoldMode.IsChecked = settings.PushToTalk; ToggleMode.IsChecked = !settings.PushToTalk; TopPanel.IsChecked = settings.OverlayAtTop;
+            ShowPreview.IsChecked = settings.ShowTranscript; ShowWave.IsChecked = settings.ShowWave; IndicatorChoice.SelectedIndex = settings.ShowWave && settings.ShowTranscript ? 2 : settings.ShowTranscript ? 1 : 0; PositionChoice.SelectedIndex = settings.OverlayAtTop ? 1 : 0; TaskbarToggle.IsChecked = settings.ShowTaskbar;
+            LoginToggle.IsChecked = settings.LaunchAtLogin; AutoUpdateToggle.IsChecked = settings.AutoUpdateCheck;
+            EffectChoice.SelectedIndex = Array.IndexOf(new[] { "Lightning", "Fire", "Ice", "Metal", "Stardust", "None" }, settings.Effect);
+            OpacitySlider.Value = settings.EffectOpacity; ScaleSlider.Value = settings.EffectScale;
+        }
+        finally { loaded = wasLoaded; }
+    }
     private void SaveSettings(object s, RoutedEventArgs e)
     {
-        if (!loaded || busy || recording != null) return;
+        if (!loaded) return;
+        // A model download does not stop settings from being saved. While a dictation starts,
+        // runs or finishes, the change is refused and the controls show the saved values again,
+        // instead of looking changed and being lost.
+        if (recording != null || busy && modelDownload == null) { ShowSavedSettings(); HotkeyStatus.Text = "Сначала завершите диктовку."; return; }
         settings.Language = (RecognitionLanguage.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         settings.KeepHistory = KeepHistory.IsChecked == true; var previousHold = settings.PushToTalk; settings.PushToTalk = HoldMode.IsChecked == true; HoldMode.IsChecked = settings.PushToTalk; if (!ConfigureHotkey()) { settings.PushToTalk = previousHold; HoldMode.IsChecked = previousHold; }
         settings.OverlayAtTop = TopPanel.IsChecked == true; settings.ShowTranscript = ShowPreview.IsChecked == true; settings.ShowWave = ShowWave.IsChecked == true;
@@ -306,7 +323,8 @@ public partial class MainWindow : Window
         originalWindow = system ? DesktopTarget.ForegroundWindow() : 0; target = null; fallbackTarget = null; RecordButton.IsEnabled = false;
         try
         {
-            if (system && await SecureFocusedAsync()) { Status.Text = "Диктовка недоступна в поле пароля."; global = false; return; }
+            // The effect preview may have left its panel up for this dictation to take over.
+            if (system && await SecureFocusedAsync()) { Status.Text = "Диктовка недоступна в поле пароля."; global = false; overlay.End(); return; }
             Result.Clear(); Status.Text = "Загрузка модели…";
             if (system) overlay.Begin(settings.OverlayAtTop, settings.ShowTranscript, settings.ShowWave);
             var captureTask = system ? Task.Run(() => { var verified = DesktopTarget.ForegroundWindow() == originalWindow ? DesktopTarget.Capture() : null; return (Verified: verified, Fallback: verified == null ? DesktopTarget.PasteFallback.Capture(originalWindow) : null); }) : Task.FromResult<(DesktopTarget? Verified, DesktopTarget.PasteFallback? Fallback)>((null, null));
@@ -375,12 +393,14 @@ public partial class MainWindow : Window
                 return (Deferred: false, Success: true, Locations: locations);
             });
             if (result.Deferred) { delivered = activeTarget.Inserted; DeliveryLog.Write("delivery:deferred"); nextLiveAttempt = Environment.TickCount64 + 200; return; }
-            if (!result.Success) { DeliveryLog.Write("delivery:failed"); deliveryFailed = true; return; }
+            // A pending write may have been confirmed before the failure: recovery must start
+            // from what the field really holds, or the clipboard would repeat those words.
+            if (!result.Success) { delivered = activeTarget.Inserted; DeliveryLog.Write("delivery:failed"); deliveryFailed = true; return; }
             delivered = text;
             foreach (var (word, point) in result.Locations)
                 overlay.Flight(word, point, settings.Effect, settings.EffectOpacity, settings.EffectScale);
         }
-        catch { deliveryFailed = true; }
+        catch { delivered = activeTarget.Inserted; deliveryFailed = true; }
     }
     private async Task End()
     {
@@ -393,6 +413,7 @@ public partial class MainWindow : Window
             var transcript = await active.StopAsync();
             // A shortcut that merely shared the dictation key leaves no text behind.
             final = cancelRequested ? "" : settings.ApplyDictionary(transcript);
+            if (active.DeviceLost) message = "Микрофон отключился · распознано записанное";
               if (!string.IsNullOrWhiteSpace(final) && settings.KeepHistory)
               {
                   try { HistorySearch.Add(history, final, DateTimeOffset.Now); LocalHistory.Save(history); RefreshHistory(); }
@@ -477,13 +498,15 @@ public partial class MainWindow : Window
     // SparkSay stays in the tray. Nobody asked, so a failure is not reported.
     private async Task LookForUpdate()
     {
-        if (!settings.AutoUpdateCheck || updateBusy || offered != null) return;
+        // A card already shown is refreshed too: its signed file expires, and a newer
+        // release may have been published while SparkSay stayed in the tray.
+        if (!settings.AutoUpdateCheck || updateBusy) return;
         try
         {
             var service = WindowsUpdateConfiguration.Create();
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var next = await service.CheckAsync(timeout.Token);
-            if (next != null && next.Manifest.Version != dismissedVersion && offered == null) OfferUpdate(service, next);
+            if (next != null && next.Manifest.Version != dismissedVersion && !updateBusy) OfferUpdate(service, next);
         }
         catch (Exception ex) { DeliveryLog.Write("update:check-failed " + ex.GetType().Name); }
     }

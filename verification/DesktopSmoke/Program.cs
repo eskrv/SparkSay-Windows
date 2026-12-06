@@ -91,9 +91,10 @@ class DesktopSmoke{
   finally{if(!child.HasExited){child.CloseMainWindow();child.WaitForExit(3000);}}
  }
  // Text insertion only: types into its own temporary editor and sends no hotkeys.
- // Scenario 1 starts after whitespace, scenario 2 right after a word, scenario 3 pastes.
+ // Scenario 1 starts after whitespace, scenario 2 right after a word, scenario 3 pastes,
+ // scenario 4 types instead because the clipboard holds more than can be kept.
  static int Insertion(){
-  foreach(int scenario in new[]{1,2,3}){
+  foreach(int scenario in new[]{1,2,3,4}){
    int caret=scenario==2?6:7;
    using var child=Process.Start(new ProcessStartInfo(Environment.ProcessPath!,"--editor --caret="+caret){UseShellExecute=true})!;
    try{
@@ -121,6 +122,17 @@ class DesktopSmoke{
      Step(t.Apply("слово два"),"append");Step(t.Apply("слово"),"shorter final");
      Expect(val.Current.Value,"prefix слово suffix","tail removed after separator");
      Console.WriteLine("Leading separator: PASS");
+    }else if(scenario==4){
+     // A large image the paste could not give back: it must stay on the clipboard.
+     string? userText=Clipboard.ContainsText()?Clipboard.GetText():null;
+     var large=new byte[17*1024*1024];large[0]=1;large[^1]=2;
+     var blob=new DataObject();blob.SetData("PNG",new System.IO.MemoryStream(large));Clipboard.SetDataObject(blob,true);
+     try{
+      Step(t.Apply("набор ",true),"typed finished dictation");
+      Expect(val.Current.Value,"prefix набор suffix","typed text");
+      if(Clipboard.GetData("PNG") is not System.IO.MemoryStream kept||kept.Length!=large.Length)throw new Exception("Large clipboard content was replaced");
+      Console.WriteLine("Large clipboard kept, text typed: PASS");
+     }finally{if(userText!=null)Clipboard.SetText(userText);else Clipboard.Clear();}
     }else{
      string? before=Clipboard.ContainsText()?Clipboard.GetText():null;int formats=Clipboard.GetDataObject()?.GetFormats(false).Length??0;
      Step(t.Apply("вставка ",true),"paste of a finished dictation");
