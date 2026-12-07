@@ -38,13 +38,14 @@ public partial class MainWindow : Window
         stats = verification ? new() : DictationStatistics.Load();
         InitializeComponent();
         var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "-";
-        SidebarVersion.Text = "\u0412\u0435\u0440\u0441\u0438\u044f " + version;
-        InstalledVersion.Text = "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u043d\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f: " + version;
+        installedVersion = version;
+        SidebarVersion.Text = "SparkSay " + version;
+        InstalledVersion.Text = "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u0430 \u0432\u0435\u0440\u0441\u0438\u044f " + version;
         RefreshHistory();
         RefreshModel();
         RefreshStats();
         ThemeChoice.SelectedIndex = settings.Theme == "dark" ? 2 : settings.Theme == "light" ? 1 : 0;
-        SyncThemeSegments();
+        SourceInitialized += (_, _) => TitleBar.Apply(this, darkTheme);
         ApplyTheme(settings.Theme == "dark" || settings.Theme == "system" && SystemDark());
         Navigate(DictationPage);
         HotkeyText.Text = settings.Hotkey;
@@ -183,36 +184,57 @@ public partial class MainWindow : Window
                 tray.Dispose();
             }
         };
+        foreach (var box in Choices(this))
+            FitChoice(box);
+    }
+    private static IEnumerable<ComboBox> Choices(DependencyObject node)
+    {
+        if (node is ComboBox box)
+            yield return box;
+        foreach (var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+            foreach (var found in Choices(child))
+                yield return found;
+    }
+    // A drop-down is as wide as its longest choice, so short lists stay short and
+    // the width does not jump when the choice changes.
+    private static void FitChoice(ComboBox box)
+    {
+        var face = new System.Windows.Media.Typeface(box.FontFamily, box.FontStyle, box.FontWeight, box.FontStretch);
+        double widest = 0;
+        foreach (var item in box.Items)
+        {
+            var text = (item as ComboBoxItem)?.Content?.ToString() ?? item?.ToString() ?? "";
+            var shape = new System.Windows.Media.FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                face, box.FontSize, System.Windows.Media.Brushes.Black, 1.0);
+            widest = Math.Max(widest, shape.WidthIncludingTrailingWhitespace);
+        }
+        // Text inset 12, chevron column 34, and a little air.
+        box.Width = Math.Max(112, Math.Ceiling(widest) + 58);
     }
     private void Navigate(FrameworkElement page)
     {
-        foreach (var p in new FrameworkElement[] { DictationPage, HistoryPage, ModelsPage, SettingsPage, DictionaryPage })
+        foreach (var p in new FrameworkElement[] { DictationPage, HistoryPage, ModelsPage, SettingsPage, DictionaryPage, StatsPage })
             p.Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
+        // The open page is marked by the navigation style (a fill and an accent bar).
         foreach (var (button, p) in new (Button, FrameworkElement)[] { (NavDictation, DictationPage),
             (NavHistory, HistoryPage),
-            (NavModels, ModelsPage),
             (NavSettings, SettingsPage),
-            (NavDictionary, DictionaryPage) })
-        {
-            if (p == page)
-            {
-                button.SetResourceReference(Control.BackgroundProperty, "NavSelected");
-                button.SetResourceReference(Control.ForegroundProperty, "Accent");
-                button.FontWeight = FontWeights.SemiBold;
-            }
-            else
-            {
-                button.Background = System.Windows.Media.Brushes.Transparent;
-                button.SetResourceReference(Control.ForegroundProperty, "Ink");
-                button.FontWeight = FontWeights.Normal;
-            }
-        }
+            (NavDictionary, DictionaryPage),
+            (NavStats, StatsPage) })
+            button.Tag = p == page ? "selected" : null;
+        (page as ScrollViewer)?.ScrollToTop();
     }
     private void ShowDictation(object s, RoutedEventArgs e) => Navigate(DictationPage);
     private void ShowHistory(object s, RoutedEventArgs e) => Navigate(HistoryPage);
+    private void ShowStats(object s, RoutedEventArgs e)
+    {
+        RefreshStats();
+        Navigate(StatsPage);
+    }
     private void ShowModels(object s, RoutedEventArgs e)
     {
         Navigate(SettingsPage);
+        ModelSection.IsExpanded = true;
         ModelSection.BringIntoView();
     }
     private void ShowSettings(object s, RoutedEventArgs e) => Navigate(SettingsPage);
@@ -220,107 +242,93 @@ public partial class MainWindow : Window
     private void RefreshModel()
     {
         if (RecognitionLanguage.Items[0] is ComboBoxItem auto)
-            auto.Content = settings.ModelId == "tinyasr" ? "Auto (RU / EN)" : "Auto";
+            auto.Content = settings.ModelId == "tinyasr" ? "Авто (русский и английский)" : "Авто";
+        FitChoice(RecognitionLanguage);
         ModelStatus.Text = ModelFiles.Damaged
             ? "Повреждена"
-            : ModelFiles.Available ? (settings.ModelId == "tinyasr" ? "Активна" : "Установлена") : "Не установлена";
-        ActiveModel.Text = AdditionalModels.Find(settings.ModelId)?.Title ?? "TinyASR";
-        RecognitionLanguage.IsEnabled = AdditionalModels.Find(settings.ModelId)?.Engine is not (BatchEngine.GigaAM or BatchEngine.Parakeet);
+            : ModelFiles.Available ? (settings.ModelId == "tinyasr" ? "" : "Скачана") : "Не скачана";
+        var active = AdditionalModels.Find(settings.ModelId);
+        ActiveModel.Text = active == null
+            ? "TinyASR. Текст появляется во время речи"
+            : active.Title + ". Текст появляется после окончания речи";
+        RecognitionLanguage.IsEnabled = active?.Engine is not (BatchEngine.GigaAM or BatchEngine.Parakeet);
         var installed = ModelFiles.Available && !ModelFiles.Damaged;
         DownloadButton.Content = ModelFiles.Damaged ? "Восстановить" : "Скачать";
         DownloadButton.Visibility = installed ? Visibility.Collapsed : Visibility.Visible;
         TinyDelete.Visibility = installed && settings.ModelId != "tinyasr" ? Visibility.Visible : Visibility.Collapsed;
         TinyUse.Visibility = installed && settings.ModelId != "tinyasr" ? Visibility.Visible : Visibility.Collapsed;
-        TinySelected.Text = installed && settings.ModelId == "tinyasr" ? "✓ Выбрана" : "";
+        TinySelected.Text = installed && settings.ModelId == "tinyasr" ? "  Используется" : "";
+        TinySelected.FontFamily = AppFonts.TextWithIcons;
         TinyMetadata.Text = (installed
             ? $"{(new FileInfo(ModelFiles.Asr).Length + new FileInfo(ModelFiles.Vad).Length) / 1_000_000d:F0} МБ на диске"
-            : "≈ 40 МБ на диске") + " · ОЗУ ≈ 0,1–0,4 ГБ (оценка)";
+            : "Около 40 МБ на диске") + ", 0,1–0,4 ГБ памяти. Русский, английский, украинский. Текст во время речи";
         RenderModelCatalog();
     }
     private CancellationTokenSource? modelDownload;
+    private TextBlock Caption(string text, string brush = "Ink2")
+    {
+        var t = new TextBlock { Text = text, FontSize = 12, LineHeight = 16, TextWrapping = TextWrapping.Wrap };
+        t.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        return t;
+    }
     private void RenderModelCatalog()
     {
         if (OtherModelsPanel == null)
             return;
         OtherModelsPanel.Children.Clear();
-        // Only tinyASR is checked with SparkSay; the other models are offered as they are.
+        // Only TinyASR is checked with SparkSay; the other models are offered as they are.
         var note = new Border
         {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(0, 0, 0, 10),
-            BorderThickness = new Thickness(1),
-            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x1F, 0xEB, 0xAF, 0x66)),
-            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x66, 0xEB, 0xAF, 0x66)),
-            Child = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 12.5,
-                FontStyle = FontStyles.Italic,
-                Text = "Работа этих моделей с SparkSay не проверена: распознавание может быть медленнее, хуже или не работать вовсе. Для повседневной диктовки рекомендуем tinyASR."
-            }
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Margin = new Thickness(16, 0, 16, 0),
+            Padding = new Thickness(0, 12, 0, 12),
+            Child = Caption("Работа следующих моделей с SparkSay не проверена: распознавание может быть медленнее, хуже или не работать вовсе. Для повседневной диктовки рекомендуем TinyASR.", "Caution")
         };
-        ((TextBlock)note.Child).SetResourceReference(TextBlock.ForegroundProperty, "Caution");
+        note.SetResourceReference(Border.BorderBrushProperty, "Divider");
         OtherModelsPanel.Children.Add(note);
-        var whisper = new StackPanel();
-        var family = new Expander
+        string? group = null;
+        foreach (var spec in AdditionalModels.Catalog.OrderBy(s => s.Engine == BatchEngine.Whisper ? 0 : 1))
         {
-            Header = "Whisper   ·   Не проверены   ·   Варианты (3)",
-            Content = whisper,
-            Margin = new Thickness(0, 0, 0, 8),
-            Foreground = (System.Windows.Media.Brush)FindResource("Ink")
-        };
-        family.SetResourceReference(Control.ForegroundProperty, "Ink");
-        OtherModelsPanel.Children.Add(family);
-        foreach (var spec in AdditionalModels.Catalog)
-        {
+            var title = spec.Engine == BatchEngine.Whisper ? "Whisper" : "Другие";
+            if (title != group)
+            {
+                group = title;
+                var heading = new TextBlock
+                {
+                    Text = title,
+                    FontWeight = FontWeights.SemiBold,
+                    FontSize = 12,
+                    Margin = new Thickness(16, 14, 16, 6)
+                };
+                heading.SetResourceReference(TextBlock.ForegroundProperty, "Ink2");
+                OtherModelsPanel.Children.Add(heading);
+            }
             var installed = AdditionalModels.IsInstalled(spec);
             var selected = installed && settings.ModelId == spec.Id;
-            var panel = new StackPanel();
-            var header = new WrapPanel();
-            header.Children.Add(new TextBlock { Text = spec.Title, FontSize = 13, FontWeight = FontWeights.SemiBold });
-            var status = new TextBlock
+            var description = Caption($"{spec.SizeBytes / 1_000_000:N0} МБ на диске, {spec.RamEstimate} памяти. {spec.Detail}");
+            description.ToolTip = spec.RecommendedFor;
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            var row = new SettingsRow
             {
-                Text = "Не проверена · " + (selected ? "Активна" : installed ? "Установлена" : "Не установлена"),
-                FontSize = 11,
-                Margin = new Thickness(8, 0, 0, 0)
+                Style = (Style)FindResource("InnerRow"),
+                Header = spec.Title,
+                Description = description,
+                Content = actions
             };
-            status.SetResourceReference(TextBlock.ForegroundProperty, selected ? "Accent" : "Muted");
-            header.Children.Add(status);
-            panel.Children.Add(header);
-            var metadata = new TextBlock
-            {
-                Text = $"{spec.SizeBytes / 1_000_000:N0} МБ на диске · {spec.RamEstimate} ОЗУ",
-                FontSize = 12,
-                Margin = new Thickness(0, 4, 0, 0)
-            };
-            metadata.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            panel.Children.Add(metadata);
-            var description = new TextBlock { Text = spec.Detail, FontSize = 12, Margin = new Thickness(0, 4, 0, 0) };
-            description.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            panel.Children.Add(description);
-            var timing = new TextBlock
-            {
-                Text = "◷  Текст после остановки  ⓘ",
-                FontSize = 12,
-                Margin = new Thickness(0, 4, 0, 0),
-                ToolTip = spec.RecommendedFor + " Текст появится после завершения записи."
-            };
-            timing.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-            ToolTipService.SetInitialShowDelay(timing, 500);
-            panel.Children.Add(timing);
-            var actions = new StackPanel { Margin = new Thickness(14, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
             if (selected)
             {
-                var label = new TextBlock { Text = "✓ Выбрана", FontSize = 12 };
+                var label = new TextBlock
+                {
+                    Text = "  Используется",
+                    VerticalAlignment = VerticalAlignment.Center,
+                    FontFamily = AppFonts.TextWithIcons
+                };
                 label.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
                 actions.Children.Add(label);
             }
             else
             {
                 var button = new Button { Content = installed ? "Использовать" : "Скачать", IsEnabled = !busy };
-                if (!installed)
-                    button.Style = (Style)FindResource("Primary");
                 button.Click += async (_, _) =>
                 {
                     if (installed)
@@ -333,7 +341,7 @@ public partial class MainWindow : Window
                 actions.Children.Add(button);
                 if (installed)
                 {
-                    var remove = new Button { Content = "Удалить…", IsEnabled = !busy, Margin = new Thickness(0, 4, 0, 0) };
+                    var remove = new Button { Content = "Удалить…", IsEnabled = !busy, Margin = new Thickness(4, 0, 0, 0), Style = (Style)FindResource("Subtle") };
                     remove.Click += (_, _) =>
                     {
                         if (busy
@@ -355,21 +363,7 @@ public partial class MainWindow : Window
                     actions.Children.Add(remove);
                 }
             }
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            grid.Children.Add(panel);
-            Grid.SetColumn(actions, 1);
-            grid.Children.Add(actions);
-            var border = new Border { Child = grid, Style = (Style)FindResource("CardBorder"), Margin = new Thickness(0, 0, 0, 6) };
-            if (spec.Engine == BatchEngine.Whisper)
-            {
-                whisper.Children.Add(border);
-                if (selected)
-                    family.IsExpanded = true;
-            }
-            else
-                OtherModelsPanel.Children.Add(border);
+            OtherModelsPanel.Children.Add(row);
         }
     }
     private void SelectModel(string id)
@@ -419,21 +413,39 @@ public partial class MainWindow : Window
     }
     private void CancelModel(object s, RoutedEventArgs e) => modelDownload?.Cancel();
 
+    // The journal lists phrases by day, newest first; the dictation page shows the last three.
     private void RefreshHistory()
     {
-        HistoryList.ItemsSource = null;
         var items = HistorySearch.Filter(history, HistoryFilter.Text).ToList();
-        HistoryList.ItemsSource = items;
-        HistoryCount.Text = $"Записей: {items.Count}";
-        HistoryContent.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        var today = DateTime.Today;
+        HistoryList.ItemsSource = items
+            .GroupBy(i => i.Date.ToLocalTime().Date)
+            .Select(g => new HistoryDay(DayTitle(g.Key, today), g.Select(i => new HistoryRow(i, i.Date.ToLocalTime().ToString("HH:mm"))).ToList()))
+            .ToList();
+        RecentList.ItemsSource = history.Take(3)
+            .Select(i => new HistoryRow(i, i.Date.ToLocalTime().Date == today
+                ? i.Date.ToLocalTime().ToString("HH:mm")
+                : i.Date.ToLocalTime().ToString("d MMM", Russian)))
+            .ToList();
+        RecentSection.Visibility = history.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryCount.Text = items.Count > 0 && !string.IsNullOrWhiteSpace(HistoryFilter.Text) ? "Найдено: " + items.Count : "";
+        HistoryCount.Visibility = HistoryCount.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryFilter.Visibility = history.Count > 0 ? Visibility.Visible : Visibility.Hidden;
         ClearHistoryButton.IsEnabled = history.Count > 0 || LocalHistory.Error != null;
         HistoryError.Text = LocalHistory.Error ?? "";
         HistoryError.Visibility = LocalHistory.Error == null ? Visibility.Collapsed : Visibility.Visible;
         EmptyHistory.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyHistory.Text = string.IsNullOrWhiteSpace(HistoryFilter.Text) ? "Записей пока нет" : "Ничего не найдено";
-        if (items.Count > 0)
-            HistoryList.SelectedIndex = 0;
+        bool searching = history.Count > 0;
+        EmptyHistoryTitle.Text = searching ? "Ничего не найдено" : "Журнал пуст";
+        EmptyHistoryText.Text = searching
+            ? "Попробуйте другое слово."
+            : $"Здесь появятся ваши диктовки. Нажмите {settings.Hotkey} в любом поле.";
     }
+    private static readonly System.Globalization.CultureInfo Russian = new("ru-RU");
+    private static string DayTitle(DateTime day, DateTime today) =>
+        day == today ? "Сегодня"
+        : day == today.AddDays(-1) ? "Вчера"
+        : day.ToString(day.Year == today.Year ? "d MMMM" : "d MMMM yyyy", Russian);
     private void JournalEnabledChanged(object s, RoutedEventArgs e)
     {
         if (!loaded)
@@ -449,39 +461,130 @@ public partial class MainWindow : Window
     }
     private void RefreshStats()
     {
-        StatSessions.Text = stats.TotalSessions.ToString("N0");
-        StatWords.Text = stats.TotalWords.ToString("N0");
-        var d = TimeSpan.FromSeconds(stats.TotalSeconds);
-        Statistics.Text = d.TotalHours >= 1
+        var ru = Russian;
+        StatWords.Text = stats.TotalWords.ToString("N0", ru);
+        StatWordsLabel.Text = Plural(stats.TotalWords, "слово надиктовано", "слова надиктовано", "слов надиктовано");
+        StatSessions.Text = stats.TotalSessions.ToString("N0", ru);
+        StatSessionsLabel.Text = Plural(stats.TotalSessions, "диктовка", "диктовки", "диктовок");
+        Statistics.Text = ShortDuration(stats.TotalSeconds);
+        StatSpeed.Text = Math.Round(stats.WordsPerMinute).ToString("N0", ru);
+        RenderChart();
+        // Typing is counted at 40 words a minute, an ordinary speed for most people.
+        double typing = stats.TotalWords / 40.0 * 60;
+        TypingTime.Text = Duration(typing);
+        DictationTime.Text = Duration(stats.TotalSeconds);
+        double share = typing > 0 ? Math.Clamp(stats.TotalSeconds / typing, 0, 1) : 0;
+        DictationShare.Width = new GridLength(share, GridUnitType.Star);
+        DictationRest.Width = new GridLength(1 - share, GridUnitType.Star);
+        SavedNote.Text = stats.TotalWords == 0
+            ? "Здесь появится, сколько времени сэкономила диктовка."
+            : typing > stats.TotalSeconds
+                ? $"Диктовка сэкономила около {Duration(typing - stats.TotalSeconds)} по сравнению с набором 40 слов в минуту."
+                : "Пока набор на клавиатуре со скоростью 40 слов в минуту был бы не медленнее.";
+        RecordDay.Text = stats.BestDay is { } best
+            ? $"{best.Words.ToString("N0", ru)} {Plural(best.Words, "слово", "слова", "слов")}, {best.Day.ToString("d MMMM", ru)}"
+            : "—";
+        RecordLongest.Text = stats.LongestWords > 0
+            ? $"{stats.LongestWords.ToString("N0", ru)} {Plural(stats.LongestWords, "слово", "слова", "слов")}"
+            : "—";
+        int streak = stats.Streak(DateOnly.FromDateTime(DateTime.Now));
+        RecordStreak.Text = streak > 0 ? $"{streak} {Plural(streak, "день", "дня", "дней")}" : "—";
+    }
+    internal static string Plural(long n, string one, string few, string many)
+    {
+        long tens = n % 100, units = n % 10;
+        return tens is >= 11 and <= 14 ? many : units == 1 ? one : units is >= 2 and <= 4 ? few : many;
+    }
+    private static string Duration(double seconds)
+    {
+        var d = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return d.TotalHours >= 1
             ? $"{(long)d.TotalHours} ч {d.Minutes} мин"
             : d.TotalMinutes >= 1 ? $"{d.Minutes} мин {d.Seconds} с" : $"{d.Seconds} с";
     }
+    // For the large figures: the largest unit only, so the number stays on one line.
+    private static string ShortDuration(double seconds)
+    {
+        var d = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return d.TotalHours >= 1 ? $"{d.TotalHours:0.#} ч" : d.TotalMinutes >= 1 ? $"{(int)d.TotalMinutes} мин" : $"{d.Seconds} с";
+    }
+    private void ChartRangeChanged(object s, RoutedEventArgs e) => RenderChart();
+    // Words per day as columns, today in the accent colour, with a light grid and labels on the left.
+    private void RenderChart()
+    {
+        int count = ChartWeek.IsChecked == true ? 7 : 30;
+        var today = DateOnly.FromDateTime(DateTime.Now);
+        var days = Enumerable.Range(0, count).Select(i => today.AddDays(i - count + 1)).ToList();
+        var words = days.Select(stats.WordsOn).ToList();
+        long total = words.Sum();
+        int active = words.Count(w => w > 0);
+        var ru = Russian;
+        ChartSummary.Text = total == 0
+            ? $"За {count} дней диктовок не было."
+            : $"За {count} дней: {total.ToString("N0", ru)} {Plural(total, "слово", "слова", "слов")}, в среднем {(total / active).ToString("N0", ru)} в день, когда вы диктовали.";
+        long top = Math.Max(10, words.Max());
+        // A round top for the scale: 1, 2 or 5 times a power of ten.
+        double magnitude = Math.Pow(10, Math.Floor(Math.Log10(top)));
+        long scale = (long)(new[] { 1, 2, 2.5, 5, 10 }.Select(m => m * magnitude).First(v => v >= top));
+        ChartBars.Children.Clear();
+        ChartBars.ColumnDefinitions.Clear();
+        ChartLabels.Children.Clear();
+        ChartLabels.ColumnDefinitions.Clear();
+        ChartGrid.Children.Clear();
+        ChartAxis.Children.Clear();
+        foreach (var fraction in new[] { 0.0, 0.5, 1.0 })
+        {
+            var line = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, fraction * 150) };
+            line.SetResourceReference(Border.BackgroundProperty, "Divider");
+            ChartGrid.Children.Add(line);
+            var label = Caption(((long)(scale * fraction)).ToString("N0", ru), "Muted");
+            label.TextAlignment = TextAlignment.Right;
+            label.Width = 36;
+            Canvas.SetTop(label, 150 - fraction * 150 - 9);
+            ChartAxis.Children.Add(label);
+        }
+        for (int i = 0; i < count; i++)
+        {
+            ChartBars.ColumnDefinitions.Add(new ColumnDefinition());
+            ChartLabels.ColumnDefinitions.Add(new ColumnDefinition());
+            var bar = new Border
+            {
+                Height = words[i] == 0 ? 0 : Math.Max(3, 150.0 * words[i] / scale),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                CornerRadius = new CornerRadius(2, 2, 0, 0),
+                Margin = new Thickness(count == 7 ? 14 : 2, 0, count == 7 ? 14 : 2, 0)
+            };
+            bar.SetResourceReference(Border.BackgroundProperty, days[i] == today ? "AccentFill" : "BarFill");
+            // The whole column answers the mouse, so short bars are easy to point at.
+            var column = new Grid
+            {
+                Background = System.Windows.Media.Brushes.Transparent,
+                ToolTip = $"{days[i].ToString("d MMMM", ru)}: {words[i].ToString("N0", ru)} {Plural(words[i], "слово", "слова", "слов")}"
+            };
+            ToolTipService.SetInitialShowDelay(column, 100);
+            column.Children.Add(bar);
+            Grid.SetColumn(column, i);
+            ChartBars.Children.Add(column);
+            bool labelled = count == 7 || i % 5 == (count - 1) % 5;
+            if (!labelled)
+                continue;
+            var text = Caption(count == 7 ? days[i].ToString("ddd", ru) : days[i].ToString("d.MM", ru), days[i] == today ? "Accent" : "Muted");
+            text.TextAlignment = TextAlignment.Center;
+            text.TextWrapping = TextWrapping.NoWrap;
+            text.HorizontalAlignment = HorizontalAlignment.Center;
+            text.Margin = new Thickness(-24, 0, -24, 0);
+            Grid.SetColumn(text, i);
+            ChartLabels.Children.Add(text);
+        }
+    }
     private void ResetStats(object s, RoutedEventArgs e)
     {
-        if (MessageBox.Show("Сбросить статистику? История останется.", "SparkSay", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+        if (MessageBox.Show("Сбросить статистику? Журнал останется.", "SparkSay", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
         {
             stats.Reset();
             stats.Save();
             RefreshStats();
         }
-    }
-    private void HistorySelection(object s, SelectionChangedEventArgs e)
-    {
-        var item = HistoryList.SelectedItem as HistoryItem;
-        HistoryDetail.Text = item?.Text ?? "";
-        HistoryDate.Text = item?.Date.ToLocalTime().ToString("dd.MM.yyyy HH:mm") ?? "";
-    }
-    private void ThemeSegment(object s, RoutedEventArgs e)
-    {
-        if (s is RadioButton radio && int.TryParse(radio.Tag as string, out int mode))
-            ThemeChoice.SelectedIndex = mode;
-    }
-    private void SyncThemeSegments()
-    {
-        var i = ThemeChoice.SelectedIndex;
-        ThemeAuto.IsChecked = ThemeAuto2.IsChecked = i == 0;
-        ThemeLight.IsChecked = ThemeLight2.IsChecked = i == 1;
-        ThemeDark.IsChecked = ThemeDark2.IsChecked = i == 2;
     }
     private void ChangeTheme(object s, SelectionChangedEventArgs e)
     {
@@ -490,7 +593,6 @@ public partial class MainWindow : Window
         settings.Theme = ThemeChoice.SelectedIndex == 2 ? "dark" : ThemeChoice.SelectedIndex == 1 ? "light" : "system";
         settings.DarkTheme = settings.Theme == "dark" || settings.Theme == "system" && SystemDark();
         ApplyTheme(settings.DarkTheme);
-        SyncThemeSegments();
         settings.Save();
     }
     private static bool SystemDark()
@@ -507,53 +609,97 @@ public partial class MainWindow : Window
             return false;
         }
     }
+    // Windows 11 colours: the window, a slightly lighter layer for the page, cards on it.
+    private static readonly (string Key, string Dark, string Light)[] Palette =
+    [
+        ("WindowBg", "#202020", "#EEEEEE"),
+        ("Sidebar", "#202020", "#EEEEEE"),
+        ("Surface", "#272727", "#F7F7F7"),
+        ("Card", "#2D2D2D", "#FFFFFF"),
+        ("CardHover", "#323232", "#FAFAFA"),
+        ("CardStroke", "#1C1C1C", "#E5E5E5"),
+        ("Divider", "#383838", "#EDEDED"),
+        ("Ink", "#FFFFFF", "#1B1B1B"),
+        ("Ink2", "#CFCFCF", "#4A4A4A"),
+        ("Muted", "#9A9A9A", "#737373"),
+        ("Accent", "#7FE0C9", "#0B5E52"),
+        ("AccentFill", "#6CD9C0", "#0E6B5E"),
+        ("AccentHover", "#62C4AD", "#1A776A"),
+        ("OnAccent", "#062A23", "#FFFFFF"),
+        ("NavSelected", "#2D2D2D", "#E4E4E4"),
+        ("NavHover", "#292929", "#E8E8E8"),
+        ("ButtonFill", "#373737", "#FBFBFB"),
+        ("ButtonHover", "#3C3C3C", "#F5F5F5"),
+        ("SubtleHover", "#383838", "#EAEAEA"),
+        ("BorderColor", "#434343", "#DEDEDE"),
+        ("SegmentSelected", "#4A4A4A", "#E1E1E1"),
+        ("ThumbFill", "#454545", "#FFFFFF"),
+        ("BarFill", "#4A4A4A", "#CFCFCF"),
+        ("KeyFill", "#3A3A3A", "#FFFFFF"),
+        ("Caution", "#F0C27A", "#8A5A12"),
+    ];
+    private bool darkTheme = true;
+    private readonly string installedVersion;
     private void ApplyTheme(bool dark)
     {
-        var palette = dark
-            ? new[] { "#1E1E1E", "#282828", "#303030", "#EDEDED", "#A5A5A5", "#424242", "#5CCFB8", "#358B7B" }
-            : new[] { "#FDFDFD", "#F4F4F4", "#FDFDFD", "#252525", "#818181", "#E5E5E5", "#216F65", "#14786B" };
-        Resources["NavSelected"] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark
-            ? "#28413C"
-            : "#DBEAE7"));
-        Resources["ThumbFill"] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark
-            ? "#B7B7B7"
-            : "#FFFFFF"));
-        Resources["ButtonFill"] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark
-            ? "#383838"
-            : "#E9E9E9"));
-        Resources["SegmentSelected"] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark
-            ? "#565656"
-            : "#CACACA"));
-        Resources["Caution"] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark
-            ? "#EBAF66"
-            : "#8A5A12"));
-        var keys = new[] { "Surface", "Sidebar", "Card", "Ink", "Muted", "BorderColor", "Accent", "AccentFill" };
-        for (int i = 0; i < keys.Length; i++)
-            Resources[keys[i]] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(palette[i]));
+        darkTheme = dark;
+        foreach (var (key, darkColor, lightColor) in Palette)
+        {
+            var brush = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark ? darkColor : lightColor));
+            brush.Freeze();
+            Resources[key] = brush;
+        }
+        TitleBar.Apply(this, dark);
+        // One button flips between light and dark; "as in Windows" stays in the settings.
+        // The icon shows the theme in use: a moon in the dark one, a sun in the light one.
+        ThemeToggleGlyph.Tag = FindResource(dark ? "MoonIcon" : "SunIcon");
+        ThemeToggle.ToolTip = dark ? "Тёмная тема. Нажмите, чтобы включить светлую" : "Светлая тема. Нажмите, чтобы включить тёмную";
     }
+    private void ToggleTheme(object s, RoutedEventArgs e) => ThemeChoice.SelectedIndex = darkTheme ? 1 : 2;
     // The list shows one entry per replacement with every way it is recognised;
     // the settings keep one rule per variant. Entries are edited in a small window.
     private void RefreshDictionary()
     {
-        var groups = DictionaryGroup.From(settings.Dictionary);
+        var all = DictionaryGroup.From(settings.Dictionary);
+        var query = DictionaryFilter.Text.Trim();
+        var groups = query.Length == 0
+            ? all
+            : all.Where(g => g.To.Contains(query, StringComparison.OrdinalIgnoreCase)
+                || g.Variants.Any(v => v.Contains(query, StringComparison.OrdinalIgnoreCase))).ToList();
         ReplacementList.ItemsSource = null;
         ReplacementList.ItemsSource = groups;
-        DictionaryCount.Text = groups.Count == settings.Dictionary.Count
-            ? $"Замен: {groups.Count}"
-            : $"Замен: {groups.Count} · вариантов: {settings.Dictionary.Count}";
+        DictionaryCount.Text = $"{all.Count} {Plural(all.Count, "замена", "замены", "замен")}"
+            + (all.Count == settings.Dictionary.Count ? "" : $", {settings.Dictionary.Count} {Plural(settings.Dictionary.Count, "вариант", "варианта", "вариантов")} распознавания");
+        NoDictionaryMatch.Visibility = groups.Count == 0 && all.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        LearnedLegend.Visibility = all.Any(g => g.Learned) ? Visibility.Visible : Visibility.Hidden;
         ClearDictionaryButton.IsEnabled = settings.Dictionary.Count > 0;
-        var any = settings.Dictionary.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        DeleteRuleButton.Visibility = any;
-        EditRuleButton.Visibility = any;
+        DictionaryContent.Visibility = settings.Dictionary.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyDictionary.Visibility = settings.Dictionary.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         LearnToggle.IsChecked = settings.LearnCorrections;
+        CorrectionWindowChoice.SelectedIndex = Math.Max(0, Array.IndexOf(CorrectionWindows, settings.CorrectionWindowSeconds));
         ShowReplacementsToggle.IsChecked = settings.ShowReplacements;
         ReplacementsChoice.SelectedIndex = settings.ShowReplacements ? 1 : 0;
     }
+    private static readonly int[] CorrectionWindows = [3, 5, 10, 20];
+    private void CorrectionWindowChanged(object s, SelectionChangedEventArgs e)
+    {
+        if (!loaded || CorrectionWindowChoice.SelectedIndex < 0)
+            return;
+        settings.CorrectionWindowSeconds = CorrectionWindows[CorrectionWindowChoice.SelectedIndex];
+        settings.Save();
+    }
+    private void FilterDictionary(object s, TextChangedEventArgs e)
+    {
+        if (loaded)
+            RefreshDictionary();
+    }
+    // A row's own buttons act on that row; double-click and keys act on the selected one.
+    private DictionaryGroup? TargetGroup(object s) =>
+        (s as FrameworkElement)?.DataContext as DictionaryGroup ?? ReplacementList.SelectedItem as DictionaryGroup;
     private void NewReplacement(object s, RoutedEventArgs e) => OpenEntry(null);
     private void EditReplacement(object s, RoutedEventArgs e)
     {
-        if (ReplacementList.SelectedItem is DictionaryGroup g)
+        if (TargetGroup(s) is { } g)
             OpenEntry(g);
     }
     private void OpenEntry(DictionaryGroup? entry)
@@ -602,7 +748,7 @@ public partial class MainWindow : Window
     {
         if (busy || recording != null)
             return;
-        if (ReplacementList.SelectedItem is DictionaryGroup g)
+        if (TargetGroup(s) is { } g)
         {
             settings.Dictionary.RemoveAll(r => r.To == g.To);
             settings.Save();
@@ -664,7 +810,7 @@ public partial class MainWindow : Window
             if (settings.Dictionary.Count >= 250)
                 break;
             settings.Dictionary.RemoveAll(r => r.From.Equals(from, StringComparison.OrdinalIgnoreCase));
-            settings.Dictionary.Add(new(from, to));
+            settings.Dictionary.Add(new(from, to, Learned: true));
             added.Add((from, to));
         }
         if (added.Count == 0)
@@ -811,7 +957,7 @@ public partial class MainWindow : Window
     {
         if (InsertionDescription != null)
             InsertionDescription.Text = settings.InsertAfterDictation
-                ? "Текст вставляется после завершения диктовки"
+                ? "Текст вставляется одним куском после окончания записи"
                 : "Слова появляются по мере речи";
     }
     private void InsertionModeChanged(object s, SelectionChangedEventArgs e)
@@ -1107,14 +1253,15 @@ public partial class MainWindow : Window
     }
     private void RefreshShortcutHint()
     {
-        ShortcutHint.Text = "Горячая клавиша: " + settings.Hotkey + (settings.PushToTalk && settings.Hotkey == "RightCtrl"
-            ? " (dedicated)"
-            : "") + (settings.PushToTalk ? " · удерживать" : " · нажать");
+        ShortcutHint.Text = (settings.PushToTalk ? "Удерживайте " : "Нажмите ") + settings.Hotkey + " в любом поле";
+        PressDescription.Text = settings.PushToTalk
+            ? "Запись идёт, пока клавиша нажата"
+            : "Нажмите один раз, чтобы начать, и ещё раз, чтобы закончить";
         if (HotkeyPresets != null)
             foreach (Button b in HotkeyPresets.Children)
             {
                 bool selected = string.Equals(b.Tag as string, settings.Hotkey, StringComparison.OrdinalIgnoreCase);
-                b.SetResourceReference(Control.BackgroundProperty, selected ? "NavSelected" : "ButtonFill");
+                b.SetResourceReference(Control.BorderBrushProperty, selected ? "AccentFill" : "BorderColor");
                 b.SetResourceReference(Control.ForegroundProperty, selected ? "Accent" : "Ink");
                 b.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             }
@@ -1253,10 +1400,12 @@ public partial class MainWindow : Window
             target = captured.Verified;
             fallbackTarget = captured.Fallback;
             recording = candidate;
-            RecordButton.Content = "Остановить";
+            RecordButton.Content = "Остановить запись";
+            StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "Caution");
             Status.Text = "Идёт запись";
             Meter.Visibility = Visibility.Visible;
             CopyResultButton.IsEnabled = false;
+            ClearResultButton.IsEnabled = false;
         }
         catch (Exception ex)
         {
@@ -1472,7 +1621,7 @@ public partial class MainWindow : Window
                         await DeliverAsync(final);
                     }
                     if (settings.LearnCorrections && target != null && !deliveryFailed && delivered == final)
-                        correctionWatch = CorrectionWatch.Start(target, Learned);
+                        correctionWatch = CorrectionWatch.Start(target, TimeSpan.FromSeconds(settings.CorrectionWindowSeconds), Learned);
                     // No live writes were possible if no verified target was ever captured.
                     // Do not try a blind paste after any attempted or uncertain write.
                     if (DesktopTarget.PasteFallback.Eligible(target != null, deliveryFailed, delivered, fallbackTarget != null)
@@ -1547,7 +1696,9 @@ public partial class MainWindow : Window
         {
             recording = null;
             Interlocked.Exchange(ref pendingPreview, null);
-            RecordButton.Content = "♩  Начать запись";
+            RecordButton.Content = "Начать запись";
+            StatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentFill");
+            ClearResultButton.IsEnabled = !string.IsNullOrWhiteSpace(Result.Text);
             Meter.Visibility = Visibility.Collapsed;
             CopyResultButton.IsEnabled = !string.IsNullOrWhiteSpace(Result.Text);
             RecordButton.IsEnabled = true;
@@ -1575,10 +1726,18 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(Result.Text))
             CopyText(Result.Text);
     }
+    private void ClearResult(object s, RoutedEventArgs e)
+    {
+        if (busy || recording != null)
+            return;
+        Result.Clear();
+        CopyResultButton.IsEnabled = false;
+        ClearResultButton.IsEnabled = false;
+    }
     private void CopyHistory(object s, RoutedEventArgs e)
     {
-        if (HistoryList.SelectedItem is HistoryItem item)
-            CopyText(item.Text);
+        if ((s as FrameworkElement)?.DataContext is HistoryRow row)
+            CopyText(row.Item.Text);
     }
     // Another application can hold the clipboard open; that must not end SparkSay.
     private void CopyText(string text)
@@ -1598,7 +1757,7 @@ public partial class MainWindow : Window
     }
     private void DeleteHistory(object s, RoutedEventArgs e)
     {
-        if (HistoryList.SelectedItem is HistoryItem item)
+        if ((s as FrameworkElement)?.DataContext is HistoryRow { Item: var item })
         {
             try
             {
@@ -1615,7 +1774,7 @@ public partial class MainWindow : Window
     }
     private void ClearHistory(object s, RoutedEventArgs e)
     {
-        if (MessageBox.Show("Очистить историю?", "SparkSay", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+        if (MessageBox.Show("Очистить журнал? Все сохранённые фразы будут удалены.", "SparkSay", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
         {
             try
             {
@@ -1650,7 +1809,8 @@ public partial class MainWindow : Window
             var next = await service.CheckAsync(timeout.Token);
             if (next == null)
             {
-                UpdateState.Text = "Установлена актуальная версия";
+                UpdateState.Text = "Это последняя версия";
+                SidebarVersion.Text = "SparkSay " + installedVersion + ", последняя версия";
                 return;
             }
             dismissedVersion = "";
@@ -1697,6 +1857,7 @@ public partial class MainWindow : Window
         offered = next;
         UpdateBannerText.Text = "Доступна версия " + next.Manifest.Version;
         UpdateBannerNote.Text = "Загрузка и перезапуск займут около минуты.";
+        SidebarVersion.Text = "SparkSay " + installedVersion;
         UpdateBannerInstall.IsEnabled = true;
         UpdateBanner.Visibility = Visibility.Visible;
         UpdateState.Text = "Доступна версия " + next.Manifest.Version;
@@ -1767,4 +1928,11 @@ public partial class MainWindow : Window
         System.Security.Cryptography.CryptographicException or InvalidDataException => "Обновление не прошло проверку подписи или целостности.",
         _ => "Не удалось установить обновление: " + ex.Message
     };
+}
+
+// The journal shows phrases grouped by day; each line keeps the phrase it stands for.
+internal sealed record HistoryDay(string Title, List<HistoryRow> Rows);
+internal sealed record HistoryRow(HistoryItem Item, string Time)
+{
+    public string Text => Item.Text;
 }

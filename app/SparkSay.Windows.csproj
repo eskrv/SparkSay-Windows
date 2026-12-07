@@ -10,7 +10,7 @@
     <AssemblyName>SparkSay</AssemblyName><ApplicationIcon>AppIcon.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>
-    <Using Remove="System.Windows.Forms"/><Using Remove="System.Drawing"/><Resource Include="AppIcon.png"/><PackageReference Include="NAudio" Version="2.2.1" />
+    <Using Remove="System.Windows.Forms"/><Using Remove="System.Drawing"/><Resource Include="AppIcon.png"/><Resource Include="Fonts\*.ttf"/><PackageReference Include="NAudio" Version="2.2.1" />
     <None Include="..\vendor\tinyasr\target\release\tinyasr.dll" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vendor\tinyasr\target\release\tinyasr.dll')" />
   </ItemGroup>
   <Import Project="AdditionalModels.props" />

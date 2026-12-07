@@ -7,6 +7,7 @@
 * sherpa-onnx 2.0.3 (Apache-2.0) source and corresponding build: https://github.com/k2-fsa/sherpa-onnx/tree/38016c6e0622e90bf417c35e8b47e0eb805af417. Windows x64 NuGet runtime 2.0.3. ONNX Runtime notices included; verify exact Windows native dependency versions and corresponding source before external binary distribution.
 * GigaAM v4 (MIT), https://huggingface.co/ai-sage/GigaAM-v4. Verified conversion https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/d39e2a200f596315acef7003d246b65a73e9a327/ctc-e2e.
 * NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0) https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3; INT8 converted by sherpa-onnx, https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tree/ed5d745623472f97cfc2e6c2916ee248798fc5a8. NVIDIA does not endorse SparkSay.
+* Literata (https://github.com/googlefonts/literata) and Onest (https://github.com/googlefonts/onest) fonts, SIL Open Font License 1.1; static Regular, Medium and SemiBold instances from Google Fonts are embedded in the app (app/Fonts). License texts included.
 * .NET 10.0.15 Windows runtime and Microsoft.Extensions.AI.Abstractions 10.2.0 (MIT), source revisions in NuGet package metadata. License notices included.
 * No Dictator source is included. Visual implementations are independently implemented in WPF, referring to SparkSay's own macOS version. No network transmission of recognized speech or audio.
 * Before any public binary release, verify full corresponding-source obligations and exact native/transitive license notices. This local project is not a public release.

@@ -156,3 +156,36 @@ internal static class CorrectionLearner
         return (double)row[b.Length] / Math.Max(a.Length, b.Length);
     }
 }
+
+// When a correction counts. A misheard word is fixed right away: an edit must begin
+// within the window after the dictation, or nothing is learned (a later edit is a
+// rewording, not a recognition error). Once an edit has begun, the watch waits until
+// the field stays still for a moment and judges that text; later edits are ignored.
+internal sealed class CorrectionTiming(TimeSpan window)
+{
+    internal static readonly TimeSpan Settle = TimeSpan.FromSeconds(2), Lifetime = TimeSpan.FromMinutes(2);
+    private TimeSpan? changedAt;
+    private string? last;
+
+    internal enum Verdict { Wait, Judge, GiveUp }
+
+    // `text` is the field at `elapsed` since the dictation was inserted.
+    internal Verdict Observe(string before, string text, TimeSpan elapsed)
+    {
+        if (text != (last ?? before))
+        {
+            if (changedAt == null && elapsed > window)
+                return Verdict.GiveUp;
+            changedAt = elapsed;
+            last = text;
+        }
+        if (changedAt == null)
+            return elapsed > window ? Verdict.GiveUp : Verdict.Wait;
+        if (elapsed - changedAt >= Settle || elapsed >= Lifetime)
+            return Verdict.Judge;
+        return Verdict.Wait;
+    }
+
+    // The edit was cut short (field left, message sent, next dictation): judge only if one began.
+    internal bool Began => changedAt != null;
+}

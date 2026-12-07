@@ -7,5 +7,7 @@
 <ItemGroup>
 <Compile Include="../../app/DictationOverlay.cs" />
 <Compile Include="../../app/WordEffects.cs" />
+    <Compile Include="../../app/AppFonts.cs" />
+    <Resource Include="../../app/Fonts/*.ttf" Link="Fonts/%(Filename)%(Extension)" />
 </ItemGroup>
 </Project>

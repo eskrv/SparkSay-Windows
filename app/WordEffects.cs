@@ -448,7 +448,7 @@ internal sealed class WordEffects : IDisposable
         internal IReadOnlyList<Flight> Flights = Array.Empty<Flight>();
         internal double Time;
         internal Point Origin;
-        private static readonly Typeface WordTypeface = new(new FontFamily("Segoe UI"), FontStyles.Normal,
+        private static readonly Typeface WordTypeface = new(AppFonts.Text, FontStyles.Normal,
             FontWeights.SemiBold, FontStretches.Normal);
         private static readonly TranslateTransform ShadowShift = Frozen(new TranslateTransform(.75, 1));
         private static readonly Vector Up = new(0, -1);

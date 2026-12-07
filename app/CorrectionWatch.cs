@@ -6,30 +6,32 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 namespace SparkSay;
 
-// After a dictation, looks at the same field for a while to see which dictated words
-// the user retyped. The field is read only here, compared locally and never stored.
-// It stops when the field is left, cleared (a chat message sent), unreadable, after
-// two minutes, or when the next dictation starts.
+// After a dictation, looks at the same field to see which dictated words the user
+// retyped. The field is read only here, compared locally and never stored. It stops
+// when CorrectionTiming decides, or when the field is left, cleared (a chat message
+// sent), unreadable, or the next dictation starts.
 internal sealed class CorrectionWatch
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(600), Lifetime = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(400);
     private readonly CancellationTokenSource stop = new();
     private CorrectionWatch()
     {
     }
 
-    internal static CorrectionWatch? Start(DesktopTarget target, Action<List<(string From, string To)>> learned)
+    internal static CorrectionWatch? Start(DesktopTarget target, TimeSpan window, Action<List<(string From, string To)>> learned)
     {
         if (!target.TryGetResult(out var before, out int from, out int to))
             return null;
         var watch = new CorrectionWatch();
         var dispatcher = Dispatcher.CurrentDispatcher;
+        var timing = new CorrectionTiming(window);
         _ = Task.Run(async () =>
         {
             string last = before;
             int away = 0;
+            bool judge = false;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (!watch.stop.IsCancellationRequested && clock.Elapsed < Lifetime)
+            while (!watch.stop.IsCancellationRequested)
             {
                 try
                 {
@@ -37,19 +39,29 @@ internal sealed class CorrectionWatch
                 }
                 catch (OperationCanceledException)
                 {
+                    judge = timing.Began;
                     break;
                 }
                 var now = target.ReadText();
                 // Gone, or cleared because the message was sent: judge what was there just before.
                 if (now == null || now.Length < from || now.Trim().Length == 0)
+                {
+                    judge = timing.Began;
+                    break;
+                }
+                away = DesktopTarget.ForegroundWindow() == target.Window ? 0 : away + 1;
+                var verdict = timing.Observe(before, now, clock.Elapsed);
+                if (verdict == CorrectionTiming.Verdict.GiveUp)
                     break;
                 last = now;
-                away = DesktopTarget.ForegroundWindow() == target.Window ? 0 : away + 1;
-                if (away >= 2)
+                if (verdict == CorrectionTiming.Verdict.Judge || away >= 2)
+                {
+                    judge = timing.Began;
                     break;
+                }
             }
-            var found = CorrectionLearner.Find(before, from, to, last);
-            DeliveryLog.Write($"learn:checked found={found.Count}");
+            var found = judge ? CorrectionLearner.Find(before, from, to, last) : [];
+            DeliveryLog.Write($"learn:checked judged={judge} found={found.Count}");
             if (found.Count > 0)
                 _ = dispatcher.BeginInvoke(() => learned(found));
         });

@@ -5,13 +5,15 @@ using System.Text.RegularExpressions;
 
 namespace SparkSay;
 
-internal sealed record ReplacementRule(string From, string To);
+// Learned: added from a correction the user made after a dictation, not typed in by hand.
+internal sealed record ReplacementRule(string From, string To, bool Learned = false);
 // One replacement with every way it was recognised, as the dictionary page lists it.
-internal sealed record DictionaryGroup(string To, List<string> Variants)
+internal sealed record DictionaryGroup(string To, List<string> Variants, bool Learned = false)
 {
     public string Sources => string.Join(",  ", Variants);
+    public string LearnedMark => Learned ? "Visible" : "Collapsed";
     internal static List<DictionaryGroup> From(IEnumerable<ReplacementRule> rules) =>
-        rules.GroupBy(r => r.To, StringComparer.Ordinal).Select(g => new DictionaryGroup(g.Key, g.Select(r => r.From).ToList())).ToList();
+        rules.GroupBy(r => r.To, StringComparer.Ordinal).Select(g => new DictionaryGroup(g.Key, g.Select(r => r.From).ToList(), g.Any(r => r.Learned))).ToList();
 }
 
 internal sealed class UserSettings
@@ -49,6 +51,8 @@ internal sealed class UserSettings
     public bool AutoUpdateCheck { get; set; } = true;
     // After a dictation, a word the user retypes in the same field becomes a dictionary rule.
     public bool LearnCorrections { get; set; } = true;
+    // Seconds after a dictation in which a correction must begin to be learned.
+    public int CorrectionWindowSeconds { get; set; } = 5;
     // After a dictation the panel briefly lists the dictionary replacements it made.
     public bool ShowReplacements
     {
@@ -79,6 +83,8 @@ internal sealed class UserSettings
             Theme = "system";
         if (Language is not ("" or "ru" or "en" or "uk"))
             Language = "";
+        if (CorrectionWindowSeconds is < 1 or > 60)
+            CorrectionWindowSeconds = 5;
         if (string.IsNullOrWhiteSpace(ModelId))
             ModelId = "tinyasr";
         if (string.IsNullOrWhiteSpace(Hotkey))
@@ -91,7 +97,7 @@ internal sealed class UserSettings
         EffectScale = double.IsFinite(EffectScale) ? Math.Clamp(EffectScale, 0.25, 2) : 1.0;
         Dictionary = (Dictionary ?? [])
             .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From) && r.To != null)
-            .Select(r => new ReplacementRule(Plain(r.From).Trim(), Plain(r.To)))
+            .Select(r => new ReplacementRule(Plain(r.From).Trim(), Plain(r.To), r.Learned))
             .Where(r => r.From.Length <= 200 && r.To.Length <= 2000)
             .DistinctBy(r => r.From, StringComparer.OrdinalIgnoreCase)
             .Take(250)

@@ -24,7 +24,40 @@ internal sealed class DictationStatistics
         get; set;
     }
 
+    // Words per local day ("yyyy-MM-dd"), kept for about a year; feeds the chart and records.
+    public SortedDictionary<string, long> Days
+    {
+        get; set;
+    } = new();
+    public long LongestWords
+    {
+        get; set;
+    }
+
+    internal const int KeptDays = 400;
+
     internal double WordsPerMinute => TotalSeconds > 0 ? TotalWords * 60.0 / TotalSeconds : 0;
+
+    internal long WordsOn(DateOnly day) => Days.TryGetValue(Key(day), out var words) ? words : 0;
+
+    internal (DateOnly Day, long Words)? BestDay => Days.Count == 0
+        ? null
+        : Days.OrderByDescending(d => d.Value).ThenByDescending(d => d.Key).Select(d => (DateOnly.ParseExact(d.Key, "yyyy-MM-dd"), d.Value)).First();
+
+    // Consecutive days with dictation, ending today (or yesterday, if today has none yet).
+    internal int Streak(DateOnly today)
+    {
+        var day = WordsOn(today) > 0 ? today : today.AddDays(-1);
+        int streak = 0;
+        while (WordsOn(day) > 0)
+        {
+            streak++;
+            day = day.AddDays(-1);
+        }
+        return streak;
+    }
+
+    private static string Key(DateOnly day) => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
     internal static DictationStatistics Load() => Load(FilePath);
     internal static DictationStatistics Load(string path)
@@ -35,10 +68,14 @@ internal sealed class DictationStatistics
             ? Math.Clamp(result.TotalSeconds, 0, TimeSpan.MaxValue.TotalSeconds - 1)
             : 0;
         result.TotalSessions = Math.Max(0, result.TotalSessions);
+        result.Days = new(result.Days?.Where(d => DateOnly.TryParseExact(d.Key, "yyyy-MM-dd", out _) && d.Value > 0)
+            .ToDictionary(d => d.Key, d => d.Value) ?? new());
+        result.LongestWords = Math.Max(0, result.LongestWords);
         return result;
     }
 
-    internal void Record(string text, TimeSpan duration)
+    internal void Record(string text, TimeSpan duration) => Record(text, duration, DateOnly.FromDateTime(DateTime.Now));
+    internal void Record(string text, TimeSpan duration, DateOnly day)
     {
         if (string.IsNullOrWhiteSpace(text))
             return;
@@ -49,6 +86,10 @@ internal sealed class DictationStatistics
         TotalSeconds = Math.Min(TimeSpan.MaxValue.TotalSeconds - 1, TotalSeconds + Math.Max(0, duration.TotalSeconds));
         if (TotalSessions < long.MaxValue)
             TotalSessions++;
+        LongestWords = Math.Max(LongestWords, count);
+        Days[Key(day)] = WordsOn(day) + count;
+        while (Days.Count > KeptDays)
+            Days.Remove(Days.Keys.First());
     }
 
     internal void Save() => Save(FilePath);
@@ -59,6 +100,8 @@ internal sealed class DictationStatistics
         TotalWords = 0;
         TotalSeconds = 0;
         TotalSessions = 0;
+        Days.Clear();
+        LongestWords = 0;
     }
 }
 

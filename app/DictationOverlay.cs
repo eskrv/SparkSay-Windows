@@ -51,7 +51,7 @@ internal sealed class DictationOverlay : IDisposable
         };
         body.Children.Add(waveBox);
         transcript.Foreground = new SolidColorBrush(Color.FromRgb(229, 236, 247));
-        transcript.FontFamily = new FontFamily("Segoe UI");
+        transcript.FontFamily = AppFonts.Text;
         transcript.FontSize = 13;
         transcript.FontWeight = FontWeights.Normal;
         transcript.TextAlignment = TextAlignment.Center;
@@ -440,6 +440,7 @@ internal sealed class OverlayWindow : Window
     {
         // An interactive panel takes clicks (an undo button) but still never takes focus.
         this.interactive = interactive;
+        FontFamily = AppFonts.Text;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = !composed;
         Background = Brushes.Transparent;

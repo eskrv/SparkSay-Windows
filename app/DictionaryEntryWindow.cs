@@ -247,7 +247,7 @@ internal sealed class DictionaryEntryWindow : Window
         if (primary)
         {
             b.SetResourceReference(Border.BackgroundProperty, "AccentFill");
-            label.Foreground = Brushes.White;
+            label.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
         }
         else
         {

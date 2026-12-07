@@ -63,6 +63,24 @@ try
         Require(Learn("") == "", "field cleared (message sent)");
     }
     {
+        // When a correction counts: it must begin within the window, then settle.
+        const string field = "я пишу в вижуал студио";
+        TimeSpan S(double s) => TimeSpan.FromSeconds(s);
+        var late = new CorrectionTiming(S(5));
+        Require(late.Observe(field, field, S(1)) == CorrectionTiming.Verdict.Wait, "unchanged field waits");
+        Require(late.Observe(field, field, S(5.4)) == CorrectionTiming.Verdict.GiveUp, "no edit within the window: give up");
+        var later = new CorrectionTiming(S(5));
+        later.Observe(field, field, S(4));
+        Require(later.Observe(field, "я пишу в Visual Studio", S(9)) == CorrectionTiming.Verdict.GiveUp && !later.Began,
+            "an edit begun after the window is a rewording");
+        var fix = new CorrectionTiming(S(5));
+        Require(fix.Observe(field, "я пишу в Vi вижуал студио", S(3)) == CorrectionTiming.Verdict.Wait, "edit begun in time");
+        Require(fix.Observe(field, "я пишу в Visual Studio", S(6.5)) == CorrectionTiming.Verdict.Wait, "still typing after the window");
+        Require(fix.Observe(field, "я пишу в Visual Studio", S(7.6)) == CorrectionTiming.Verdict.Wait, "settling");
+        Require(fix.Observe(field, "я пишу в Visual Studio", S(8.6)) == CorrectionTiming.Verdict.Judge && fix.Began, "judged once the field is still");
+        Require(UserSettings.Load(Path.Combine(folder, "none.json")).CorrectionWindowSeconds == 5, "default correction window");
+    }
+    {
         var groups = DictionaryGroup.From([new("вижуал студио",
             "Visual Studio"), new("спарк", "Spark"), new("Вижуал-студио", "Visual Studio")]);
         Require(groups.Count == 2
@@ -86,8 +104,23 @@ try
     stats = DictationStatistics.Load(statistics);
     Require(stats.TotalWords == 2 && stats.TotalSessions == 1 && stats.TotalSeconds == 2 && stats.WordsPerMinute == 60,
         "Statistics roundtrip");
+    {
+        var today = new DateOnly(2030, 1, 15);
+        stats.Record("раз два три", TimeSpan.FromSeconds(3), today.AddDays(-1));
+        stats.Record("четыре пять", TimeSpan.FromSeconds(2), today);
+        stats.Record("шесть", TimeSpan.FromSeconds(1), today);
+        stats.Record("семь", TimeSpan.FromSeconds(1), today.AddDays(-5));
+        stats.Save(statistics);
+        stats = DictationStatistics.Load(statistics);
+        Require(stats.WordsOn(today) == 3 && stats.WordsOn(today.AddDays(-1)) == 3 && stats.WordsOn(today.AddDays(-2)) == 0, "words per day: " + string.Join(",", stats.Days.Select(d => d.Key + "=" + d.Value)));
+        Require(stats.Streak(today) == 2 && stats.Streak(today.AddDays(1)) == 2 && stats.Streak(today.AddDays(2)) == 0, "streak");
+        Require(stats.LongestWords == 3 && stats.BestDay?.Day == today, "records: " + stats.BestDay);
+        for (int i = 0; i < DictationStatistics.KeptDays + 10; i++)
+            stats.Record("слово", TimeSpan.FromSeconds(1), today.AddDays(-1000 + i));
+        Require(stats.Days.Count == DictationStatistics.KeptDays && stats.WordsOn(today) == 3, "oldest days dropped first");
+    }
     stats.Reset();
-    Require(stats.TotalWords == 0 && stats.TotalSessions == 0 && stats.TotalSeconds == 0, "Reset");
+    Require(stats.TotalWords == 0 && stats.TotalSessions == 0 && stats.TotalSeconds == 0 && stats.Days.Count == 0 && stats.LongestWords == 0, "Reset");
     var history = new List<HistoryItem>();
     for (int i = 0; i < 105; ++i)
         HistorySearch.Add(history, $"Привет {i}", DateTimeOffset.UtcNow);
