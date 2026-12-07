@@ -11,6 +11,17 @@ internal static class UpdateInstall
         get { var v=typeof(UpdateInstall).Assembly.GetName().Version??new Version(0,0,0);return new Version(v.Major,v.Minor,v.Build); }
     }
     private static string Root=>Path.Combine(ModelFiles.Root,"Versions");
+    // The program a person starts: the SparkSay.exe beside the app folder this application
+    // runs from (appSparkSay.exe in a download, a build under appin in the source folder).
+    // Without that layout, this executable itself.
+    internal static string? LaunchPath{
+        get{
+            var exe=Environment.ProcessPath;if(exe==null)return null;
+            for(var folder=Path.GetDirectoryName(exe);folder!=null;folder=Path.GetDirectoryName(folder))
+                if(string.Equals(Path.GetFileName(folder),"app",StringComparison.OrdinalIgnoreCase)&&Path.GetDirectoryName(folder) is {} top&&File.Exists(Path.Combine(top,"SparkSay.exe")))return Path.Combine(top,"SparkSay.exe");
+            return exe;
+        }
+    }
     private static string Marker=>Path.Combine(Root,"current.txt");
     internal static async Task<string> StageAsync(UpdateService service,CheckedUpdate checkedUpdate,string package,CancellationToken token,string? rootOverride=null)
     {
@@ -47,7 +58,8 @@ internal static class UpdateInstall
                 while((count=await from.ReadAsync(buffer,token))!=0){written+=count;if(written>entry.Length||written>limit-total)throw new InvalidDataException("Размер файла превышен.");await to.WriteAsync(buffer.AsMemory(0,count),token);}
                 if(written!=entry.Length)throw new InvalidDataException("Пакет неполный.");total+=written;
             }
-            if(!File.Exists(Path.Combine(stage,"SparkSay.exe"))||!File.Exists(Path.Combine(stage,"SparkSay.dll")))throw new InvalidDataException("В пакете отсутствует приложение.");
+            // The application is one self-contained file; nothing else is required beside it.
+            if(!File.Exists(Path.Combine(stage,"SparkSay.exe")))throw new InvalidDataException("В пакете отсутствует приложение.");
             Directory.Move(stage,final);return Path.Combine(final,"SparkSay.exe");
         }finally{if(Directory.Exists(stage))Directory.Delete(stage,true);}
     }
@@ -62,8 +74,8 @@ internal static class UpdateInstall
     }
     internal static bool WaitAndActivate(string[] args){
         int i=Array.IndexOf(args,"--wait-old");if(i<0||i+1>=args.Length||!int.TryParse(args[i+1],out int pid))return false;
-        var exe=Path.GetFullPath(Environment.ProcessPath??"");var expected=Path.GetFullPath(Path.Combine(Root,CurrentVersion.ToString(),"SparkSay.exe"));
-        if(!string.Equals(exe,expected,StringComparison.OrdinalIgnoreCase))return false;
+        var exe=Path.GetFullPath(Environment.ProcessPath??"");var folder=Path.GetFullPath(Path.Combine(Root,CurrentVersion.ToString()));
+        if(!string.Equals(exe,Path.Combine(folder,"SparkSay.exe"),StringComparison.OrdinalIgnoreCase)&&!string.Equals(exe,Path.Combine(folder,"app","SparkSay.exe"),StringComparison.OrdinalIgnoreCase))return false;
         // If the previous version is still running, do not activate: the single-instance
         // check then hands control back to it, and the staged folder is reused next time.
         try{using var old=Process.GetProcessById(pid);if(!old.WaitForExit(15000))return false;}catch(ArgumentException){}

@@ -18,7 +18,7 @@ public partial class MainWindow : Window
     private DesktopTarget? target; private DesktopTarget.PasteFallback? fallbackTarget; private nint originalWindow;
     private bool busy, global, stopPending, cancelRequested, deliveryFailed, loaded; private Task deliveryTask = Task.CompletedTask; private long nextLiveAttempt;
     private string lastPreview = "", delivered = "", latestStable = "", latestCommitted = ""; private long previewChangedAt; private sealed record PreviewFrame(Recording Source, string Text, string Stable, string Committed, float Level); private PreviewFrame? pendingPreview; private readonly System.Windows.Threading.DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(45) };
-    private readonly Stopwatch elapsed = new(); private readonly LiveRevisionPolicy liveRevision = new();
+    private readonly Stopwatch elapsed = new(); private readonly LiveDelivery live = new();
     public MainWindow() : this(false) { }
     internal MainWindow(bool verification)
     {
@@ -64,8 +64,16 @@ public partial class MainWindow : Window
     {
         if (OtherModelsPanel == null) return;
         OtherModelsPanel.Children.Clear();
+        // Only tinyASR is checked with SparkSay; the other models are offered as they are.
+        var note = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(12,8,12,8), Margin = new Thickness(0,0,0,10), BorderThickness = new Thickness(1),
+            Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x1F,0xEB,0xAF,0x66)),
+            BorderBrush = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x66,0xEB,0xAF,0x66)),
+            Child = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12.5, FontStyle = FontStyles.Italic,
+                Text = "Работа этих моделей с SparkSay не проверена: распознавание может быть медленнее, хуже или не работать вовсе. Для повседневной диктовки рекомендуем tinyASR." } };
+        ((TextBlock)note.Child).SetResourceReference(TextBlock.ForegroundProperty, "Caution");
+        OtherModelsPanel.Children.Add(note);
         var whisper = new StackPanel();
-        var family = new Expander { Header = "Whisper   ·   Бета   ·   Варианты (3)", Content = whisper, Margin = new Thickness(0,0,0,8), Foreground = (System.Windows.Media.Brush)FindResource("Ink") };
+        var family = new Expander { Header = "Whisper   ·   Не проверены   ·   Варианты (3)", Content = whisper, Margin = new Thickness(0,0,0,8), Foreground = (System.Windows.Media.Brush)FindResource("Ink") };
         family.SetResourceReference(Control.ForegroundProperty,"Ink"); OtherModelsPanel.Children.Add(family);
         foreach (var spec in AdditionalModels.Catalog)
         {
@@ -74,7 +82,7 @@ public partial class MainWindow : Window
             var panel = new StackPanel();
             var header = new WrapPanel();
             header.Children.Add(new TextBlock { Text = spec.Title, FontSize = 13, FontWeight = FontWeights.SemiBold });
-            var status = new TextBlock { Text = "Бета · " + (selected ? "Активна" : installed ? "Установлена" : "Не установлена"), FontSize = 11, Margin = new Thickness(8,0,0,0) };
+            var status = new TextBlock { Text = "Не проверена · " + (selected ? "Активна" : installed ? "Установлена" : "Не установлена"), FontSize = 11, Margin = new Thickness(8,0,0,0) };
             status.SetResourceReference(TextBlock.ForegroundProperty, selected ? "Accent" : "Muted");
             header.Children.Add(status); panel.Children.Add(header);
             var metadata = new TextBlock { Text = $"{spec.SizeBytes / 1_000_000:N0} МБ на диске · {spec.RamEstimate} ОЗУ", FontSize = 12, Margin = new Thickness(0,4,0,0) };
@@ -134,7 +142,7 @@ public partial class MainWindow : Window
     {
         var palette = dark ? new[] { "#1E1E1E", "#282828", "#303030", "#EDEDED", "#A5A5A5", "#424242", "#5CCFB8", "#358B7B" } : new[] { "#FDFDFD", "#F4F4F4", "#FDFDFD", "#252525", "#818181", "#E5E5E5", "#216F65", "#14786B" };
         Resources["NavSelected"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#28413C":"#DBEAE7"));
-        Resources["ThumbFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#B7B7B7":"#FFFFFF")); Resources["ButtonFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#383838":"#E9E9E9")); Resources["SegmentSelected"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#565656":"#CACACA")); var keys = new[] { "Surface", "Sidebar", "Card", "Ink", "Muted", "BorderColor", "Accent", "AccentFill" };
+        Resources["ThumbFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#B7B7B7":"#FFFFFF")); Resources["ButtonFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#383838":"#E9E9E9")); Resources["SegmentSelected"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#565656":"#CACACA")); Resources["Caution"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#EBAF66":"#8A5A12")); var keys = new[] { "Surface", "Sidebar", "Card", "Ink", "Muted", "BorderColor", "Accent", "AccentFill" };
         for (int i = 0; i < keys.Length; i++) Resources[keys[i]] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(palette[i]));
     }
     // The list shows one entry per replacement with every way it is recognised;
@@ -378,7 +386,7 @@ public partial class MainWindow : Window
         if(updateBusy)return;
         correctionWatch?.Stop(); correctionWatch=null; correctionToast?.Hide();
         if (settings.ModelId == "tinyasr" ? !ModelFiles.Available : AdditionalModels.Find(settings.ModelId) is not { } selected || !AdditionalModels.IsInstalled(selected)) { Status.Text = "Скачайте выбранную модель."; return; }
-        busy = true; global = system; stopPending = false; cancelRequested = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; liveRaw = ""; lastPreview = ""; latestStable=""; latestCommitted=""; liveRevision.Reset(); previewChangedAt=Environment.TickCount64;
+        busy = true; global = system; stopPending = false; cancelRequested = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; lastPreview = ""; latestStable=""; latestCommitted=""; live.Reset(); previewChangedAt=Environment.TickCount64;
         originalWindow = system ? DesktopTarget.ForegroundWindow() : 0; target = null; fallbackTarget = null; RecordButton.IsEnabled = false;
         try
         {
@@ -421,25 +429,13 @@ public partial class MainWindow : Window
     private void TryLiveDelivery()
     {
         if(settings.InsertAfterDictation||busy||!global||target==null||deliveryFailed||recording==null||!deliveryTask.IsCompleted||Environment.TickCount64<nextLiveAttempt)return;
-        if(settings.Dictionary.Count==0)
-        {
-            var stable = liveRevision.Next(delivered, latestStable, latestCommitted, Environment.TickCount64);
-            if(stable != null) deliveryTask=DeliverAsync(stable,true);
-            return;
-        }
-        // With a dictionary the revision policy follows the recognised words, and the
-        // field receives them with the replacements applied.
-        var raw = liveRevision.Next(liveRaw, latestStable, latestCommitted, Environment.TickCount64);
-        if(raw == null) return;
-        raw = settings.WithoutPartialRule(raw);
-        if(raw.Length == 0 || raw == liveRaw) return;
-        deliveryTask=DeliverDictionaryAsync(raw, settings.ApplyDictionary(raw));
+        if(live.Next(settings, delivered, latestStable, latestCommitted, Environment.TickCount64) is { } next)
+            deliveryTask=DeliverLiveAsync(next.Raw, next.Text);
     }
-    private string liveRaw = "";
-    private async Task DeliverDictionaryAsync(string raw, string text)
+    private async Task DeliverLiveAsync(string raw, string text)
     {
         await DeliverAsync(text, true);
-        if(delivered == text) liveRaw = raw;
+        if(delivered == text) live.Confirmed(raw);
     }
     private async Task DeliverAsync(string text, bool live = false)
     {

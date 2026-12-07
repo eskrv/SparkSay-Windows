@@ -13,6 +13,8 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // First start of an unpacked folder: the bundled base model goes to the data folder.
+        try { ModelFiles.InstallBundled(); } catch { }
         if(e.Args.Contains("--self-test")){
             try{
                 using var asr=new TinyAsr("ru");

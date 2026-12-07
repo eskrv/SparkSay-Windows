@@ -11,13 +11,35 @@ internal static class ModelFiles
     internal static readonly string Asr = Path.Combine(Root, "Models", "en-ru-uk.tzf");
     internal static readonly string Vad = Path.Combine(Root, "Models", "silero_vad.onnx");
     private const string Base = "https://raw.githubusercontent.com/dkaraush/tinyasr/5144cc9dc6251fc6f451d59f3431e1664ab07fc3/models/";
+    internal const string AsrHash = "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69";
+    internal const string VadHash = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31";
+    // The released folder carries the base model in app\models, so dictation works right after unpacking.
+    internal static readonly string Bundled = Path.Combine(AppContext.BaseDirectory, "models");
     internal static bool Available => File.Exists(Asr) && File.Exists(Vad); internal static bool Damaged {get;private set;}
+    private static string FileHash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
+    // Copies the bundled model into the data folder, where it outlives updates. A file already
+    // in place is kept unless repair is asked for; a bundled file that fails its hash is ignored.
+    internal static void InstallBundled(bool repair = false) { if (!Available || repair) InstallBundled(Bundled, Asr, Vad, repair); }
+    internal static void InstallBundled(string from, string asr, string vad, bool repair)
+    {
+        foreach (var (source, target, hash) in new[] { (Path.Combine(from, "en-ru-uk.tzf"), asr, AsrHash), (Path.Combine(from, "silero_vad.onnx"), vad, VadHash) })
+        {
+            if (!File.Exists(source) || (File.Exists(target) && (!repair || FileHash(target) == hash))) continue;
+            if (FileHash(source) != hash) continue;
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            var temporary = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try { File.Copy(source, temporary); File.Move(temporary, target, true); }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+    }
     internal static async Task DownloadAsync(CancellationToken cancellation)
     {
+        // A damaged or missing copy is restored from the bundled model first; then nothing is fetched.
+        try { InstallBundled(true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation); timeout.CancelAfter(TimeSpan.FromMinutes(5)); cancellation=timeout.Token; Directory.CreateDirectory(Path.GetDirectoryName(Asr)!);
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        await Fetch(client, Asr, "en-ru-uk.tzf.gz", "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69", 38_257_705, cancellation);
-        await Fetch(client, Vad, "silero_vad.onnx.gz", "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31", 8_000_000, cancellation);
+        await Fetch(client, Asr, "en-ru-uk.tzf.gz", "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", AsrHash, 38_257_705, cancellation);
+        await Fetch(client, Vad, "silero_vad.onnx.gz", "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", VadHash, 8_000_000, cancellation);
         // Both files now match their pinned hashes.
         Damaged=false;
     }
@@ -53,8 +75,7 @@ internal static class ModelFiles
     internal static void Verify()
     {
         if (!Available) throw new FileNotFoundException("Скачайте модель TinyASR");
-        static string Hash(string path) { using var stream = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant(); }
-        if (new FileInfo(Asr).Length != 38_257_705 || Hash(Asr) != "78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69" || Hash(Vad) != "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31")
+        if (new FileInfo(Asr).Length != 38_257_705 || FileHash(Asr) != AsrHash || FileHash(Vad) != VadHash)
             { Damaged=true; throw new InvalidDataException("Файлы модели повреждены. Скачайте их повторно."); }
         Damaged=false;
     }

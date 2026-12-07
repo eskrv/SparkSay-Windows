@@ -1,6 +1,6 @@
 # Windows third-party notices
 
-* TinyASR pinned source and downloadable model: https://github.com/dkaraush/tinyasr/tree/5144cc9dc6251fc6f451d59f3431e1664ab07fc3 — GPL-3.0-or-later. Exact source, license and build configuration in vendor/tinyasr. Model weights downloaded separately, verified before load. TinyASR upstream documents YODAS v3 (CC BY 3.0), https://huggingface.co/datasets/espnet/yodas3.
+* TinyASR pinned source and downloadable model: https://github.com/dkaraush/tinyasr/tree/5144cc9dc6251fc6f451d59f3431e1664ab07fc3 — GPL-3.0-or-later. Exact source, license and build configuration in vendor/tinyasr. Model weights ship in the download archive (app/models) and are verified by SHA-256 before use. TinyASR upstream documents YODAS v3 (CC BY 3.0), https://huggingface.co/datasets/espnet/yodas3.
 * Silero VAD v6.3 (MIT), https://github.com/snakers4/silero-vad/tree/v6.3. License included.
 * NAudio 2.2.1 (MIT), https://github.com/naudio/NAudio; exact NuGet package versions/hashes in app/packages.lock.json.
 * Whisper.net 1.9.1 (MIT) https://github.com/sandrohanea/whisper.net/tree/98278acc38ae23590cdfa9859f78f089abae52a7; native whisper.cpp submodule f24588a272ae8e23280d9c220536437164e6ed28 (MIT), https://github.com/ggml-org/whisper.cpp/tree/f24588a272ae8e23280d9c220536437164e6ed28. Model artifacts https://huggingface.co/ggerganov/whisper.cpp/tree/80da2d8bfee42b0e836fc3a9890373e5defc00a6 (MIT).

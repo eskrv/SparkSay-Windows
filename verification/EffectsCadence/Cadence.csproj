@@ -1,3 +1,3 @@
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><OutputType>Exe</OutputType><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
-<ItemGroup><Compile Include="../app/DictationOverlay.cs"/><Compile Include="../app/WordEffects.cs"/></ItemGroup></Project>
+<ItemGroup><Compile Include="../../app/DictationOverlay.cs"/><Compile Include="../../app/WordEffects.cs"/></ItemGroup></Project>

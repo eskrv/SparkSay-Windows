@@ -4,8 +4,7 @@ vendor/tinyasr/target/
 verification/candidate/
 verification/publish*/
 verification/BrowserSmoke/profile-*/
-qa-overlay/artifacts/
-wave-build/
+verification/EffectsOverlay/artifacts/
 release/
 *.tzf
 *.onnx

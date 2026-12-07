@@ -41,7 +41,7 @@ Directory.CreateDirectory(qaRoot);
 try{
     var localZip=Path.Combine(qaRoot,"fixture.zip");
     using(var archive=System.IO.Compression.ZipFile.Open(localZip,System.IO.Compression.ZipArchiveMode.Create)){
-        foreach(var name in new[]{"SparkSay.exe","SparkSay.dll"}){
+        foreach(var name in new[]{"SparkSay.exe"}){
             using var writer=new StreamWriter(archive.CreateEntry(name).Open());writer.Write("synthetic verification fixture");
         }
     }

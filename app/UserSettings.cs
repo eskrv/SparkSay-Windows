@@ -132,7 +132,7 @@ internal sealed class UserSettings
     // running one. A missing entry is not recreated: the user may have removed it.
     internal void RefreshLaunchAtLogin()
     {
-        if (!LaunchAtLogin || Environment.ProcessPath is not { } executable) return;
+        if (!LaunchAtLogin || UpdateInstall.LaunchPath is not { } executable) return;
         const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
         using var run = Registry.CurrentUser.OpenSubKey(key, writable: true);
         if (run?.GetValue("SparkSay") is not string registered) return;
@@ -152,7 +152,7 @@ internal sealed class UserSettings
         using var run = Registry.CurrentUser.CreateSubKey(key, writable: true);
         if (enabled)
         {
-            var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
+            var executable = UpdateInstall.LaunchPath ?? throw new InvalidOperationException("Executable path unavailable.");
             run.SetValue("SparkSay", "\"" + executable + "\" --background", RegistryValueKind.String);
         }
         else

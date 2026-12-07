@@ -85,6 +85,25 @@ try
     Require(new FileInfo(journal).Length<=4*1024*1024,"journal byte cap");
     var restored=LocalHistory.Load(journal);Require(restored.Count>0 && restored[0].Text==big[0].Text && LocalHistory.Error==null,"retain latest history");
     File.Delete(journal);
+    // The bundled base model: a wrong file is never copied; a good one fills the data folder.
+    var bundle = Path.Combine(folder, "bundle"); var data = Path.Combine(folder, "data", "Models"); Directory.CreateDirectory(bundle);
+    var asrTarget = Path.Combine(data, "en-ru-uk.tzf"); var vadTarget = Path.Combine(data, "silero_vad.onnx");
+    File.WriteAllText(Path.Combine(bundle, "en-ru-uk.tzf"), "not a model"); File.WriteAllText(Path.Combine(bundle, "silero_vad.onnx"), "not a model");
+    ModelFiles.InstallBundled(bundle, asrTarget, vadTarget, false);
+    Require(!File.Exists(asrTarget) && !File.Exists(vadTarget), "bundled model with a wrong hash is ignored");
+    if (File.Exists(ModelFiles.Asr) && File.Exists(ModelFiles.Vad))
+    {
+        File.Copy(ModelFiles.Asr, Path.Combine(bundle, "en-ru-uk.tzf"), true); File.Copy(ModelFiles.Vad, Path.Combine(bundle, "silero_vad.onnx"), true);
+        ModelFiles.InstallBundled(bundle, asrTarget, vadTarget, false);
+        Require(new FileInfo(asrTarget).Length == new FileInfo(ModelFiles.Asr).Length && File.Exists(vadTarget), "bundled model installed");
+        File.WriteAllText(asrTarget, "damaged");
+        ModelFiles.InstallBundled(bundle, asrTarget, vadTarget, false);
+        Require(File.ReadAllText(asrTarget) == "damaged", "an existing file is kept without repair");
+        ModelFiles.InstallBundled(bundle, asrTarget, vadTarget, true);
+        Require(new FileInfo(asrTarget).Length == new FileInfo(ModelFiles.Asr).Length, "repair restores a damaged file");
+        Require(Directory.GetFiles(data).Length == 2, "no temporary files left");
+    }
+    else Console.WriteLine("Base model not downloaded here: bundled install checked only for wrong files.");
     Console.WriteLine("Settings, dictionary, statistics and history tests passed.");
 }
 finally
