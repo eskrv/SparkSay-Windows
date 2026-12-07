@@ -176,9 +176,15 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
     internal void SetDedicated(bool enabled) { dedicated = enabled; held = false; tapping = false; armed = true; }
     internal void DedicatedEdge(bool down)
     {
-        if(disposed || !dedicated || active is not HotkeyChord chord || !chord.IsStandaloneModifier) return;
+        if(disposed || !dedicated || active is not HotkeyChord chord || !chord.IsPolled) return;
         if(down && !held) { held = true; Pressed?.Invoke(); }
         else if(!down && held) { held = false; if(holdMode) Released?.Invoke(); }
+    }
+    // The dedicated chord turned out to be part of a shortcut (Ctrl+Win+Right).
+    internal void DedicatedCancel()
+    {
+        if (disposed || !dedicated || !held) return;
+        held = false; Cancelled?.Invoke();
     }
     internal void Tick()
     {
@@ -239,7 +245,7 @@ internal sealed class GlobalHotkey : IDisposable
     private readonly HwndSource source;
     private readonly DispatcherTimer timer;
     private readonly HotkeyController controller;
-    private bool disposed; private DedicatedCtrlKey? dedicatedCtrl; private string setupError = "";
+    private bool disposed; private DedicatedCtrlKey? dedicatedCtrl; private ModifierChordKey? chordHook; private string setupError = "";
 
     internal event Action? Pressed;
     internal event Action? Released;
@@ -275,22 +281,39 @@ internal sealed class GlobalHotkey : IDisposable
     internal bool Configure(uint modifiers, uint vk, bool pushToTalk)
     {
         setupError = "";
+        var chord = new HotkeyChord(modifiers, vk);
         bool useDedicated = modifiers == 0 && vk == 0xA3;
-        DedicatedCtrlKey? candidate = null;
+        // A held Ctrl+Win is hidden from Windows so that text can stream while it is down.
+        bool useChordHook = chord.IsModifierOnly && pushToTalk;
+        DedicatedCtrlKey? candidate = null; ModifierChordKey? chordCandidate = null;
         if(useDedicated && dedicatedCtrl == null)
         {
             try { candidate = new DedicatedCtrlKey(source.Dispatcher, controller.DedicatedEdge); }
             catch { setupError = "Right Ctrl could not be reserved."; return false; }
         }
-        bool ok = controller.Configure(new(modifiers, vk), pushToTalk);
-        if(!ok) { candidate?.Dispose(); return false; }
-        if(useDedicated)
+        if(useChordHook && chordHook?.Chord != chord)
         {
-            if(dedicatedCtrl == null) { dedicatedCtrl = candidate; controller.SetDedicated(true); }
+            try { chordCandidate = new ModifierChordKey(chord, source.Dispatcher, ChordSignalled); }
+            catch { setupError = "Не удалось отслеживать сочетание."; return false; }
         }
-        else if(dedicatedCtrl != null) { dedicatedCtrl.Dispose(); dedicatedCtrl = null; controller.SetDedicated(false); }
+        bool wasDedicated = dedicatedCtrl != null || chordHook != null;
+        bool ok = controller.Configure(chord, pushToTalk);
+        if(!ok) { candidate?.Dispose(); chordCandidate?.Dispose(); return false; }
+        if(useDedicated) { if(dedicatedCtrl == null) dedicatedCtrl = candidate; }
+        else if(dedicatedCtrl != null) { dedicatedCtrl.Dispose(); dedicatedCtrl = null; }
+        if(useChordHook) { if(chordCandidate != null) { chordHook?.Dispose(); chordHook = chordCandidate; } }
+        else if(chordHook != null) { chordHook.Dispose(); chordHook = null; }
+        bool isDedicated = dedicatedCtrl != null || chordHook != null;
+        if(isDedicated != wasDedicated) controller.SetDedicated(isDedicated);
         RefreshTimer();
         return true;
+    }
+
+    private void ChordSignalled(ChordSignal signal)
+    {
+        if (signal == ChordSignal.Pressed) controller.DedicatedEdge(true);
+        else if (signal == ChordSignal.Released) controller.DedicatedEdge(false);
+        else if (signal == ChordSignal.Cancelled) controller.DedicatedCancel();
     }
 
     private nint Hook(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -315,7 +338,9 @@ internal sealed class GlobalHotkey : IDisposable
         source.Dispatcher.BeginInvoke(new Action(() =>
         {
             if (disposed) return;
-            if (dedicatedCtrl?.Release() == true) controller.DedicatedEdge(false);
+            bool wasHeld = dedicatedCtrl?.Release() == true;
+            if (chordHook?.Release() == true) wasHeld = true;
+            if (wasHeld) controller.DedicatedEdge(false);
         }));
     }
 
@@ -325,7 +350,7 @@ internal sealed class GlobalHotkey : IDisposable
         disposed = true;
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionSwitched;
         timer.Stop();
-        dedicatedCtrl?.Dispose(); dedicatedCtrl = null; controller.Dispose();
+        dedicatedCtrl?.Dispose(); dedicatedCtrl = null; chordHook?.Dispose(); chordHook = null; controller.Dispose();
         if (!source.IsDisposed) source.RemoveHook(Hook);
     }
 
@@ -352,20 +377,23 @@ internal sealed class GlobalHotkey : IDisposable
         public bool Unregister(int id) => UnregisterHotKey(hwnd, id);
         public bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
         public void MaskMenu() => SendMenuMask();
-        public bool AnyOtherKeyDown(HotkeyChord chord)
+        public bool AnyOtherKeyDown(HotkeyChord chord) => GlobalHotkey.AnyOtherKeyDown(chord);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vk);
+    internal static bool AnyOtherKeyDown(HotkeyChord chord)
+    {
+        int key = (int)chord.Key;
+        for (int vk = 1; vk < 0xFF; vk++)
         {
-            int key = (int)chord.Key;
-            for (int vk = 1; vk < 0xFF; vk++)
-            {
-                if (chord.Covers(vk)) continue;
-                // AltGr arrives as right Alt together with a synthetic left Ctrl.
-                if (key == 0xA5 && vk is 0xA2 or 0x11) continue;
-                // Reserved codes, and VK_PACKET, which carries injected text rather than a key.
-                if (vk is 0x07 or 0x0A or 0x0B or 0x0E or 0x0F or 0xE7 or 0xE8) continue;
-                if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
-            }
-            return false;
+            if (chord.Covers(vk)) continue;
+            // AltGr arrives as right Alt together with a synthetic left Ctrl.
+            if (key == 0xA5 && vk is 0xA2 or 0x11) continue;
+            // Reserved codes, and VK_PACKET, which carries injected text rather than a key.
+            if (vk is 0x07 or 0x0A or 0x0B or 0x0E or 0x0F or 0xE7 or 0xE8) continue;
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
         }
+        return false;
     }
 }
-

@@ -6,6 +6,13 @@ using System.Text.RegularExpressions;
 namespace SparkSay;
 
 internal sealed record ReplacementRule(string From, string To);
+// One replacement with every way it was recognised, as the dictionary page lists it.
+internal sealed record DictionaryGroup(string To, List<string> Variants)
+{
+    public string Sources => string.Join(",  ", Variants);
+    internal static List<DictionaryGroup> From(IEnumerable<ReplacementRule> rules) =>
+        rules.GroupBy(r => r.To, StringComparer.Ordinal).Select(g => new DictionaryGroup(g.Key, g.Select(r => r.From).ToList())).ToList();
+}
 
 internal sealed class UserSettings
 {
@@ -27,6 +34,10 @@ internal sealed class UserSettings
     public bool ShowTaskbar { get; set; } = true;
     // Look for a newer version at start. Only the signed version file is fetched; nothing is sent.
     public bool AutoUpdateCheck { get; set; } = true;
+    // After a dictation, a word the user retypes in the same field becomes a dictionary rule.
+    public bool LearnCorrections { get; set; } = true;
+    // After a dictation the panel briefly lists the dictionary replacements it made.
+    public bool ShowReplacements { get; set; }
     public bool DarkTheme { get; set; } = true; public string Theme { get; set; } = "system";
     public List<ReplacementRule> Dictionary { get; set; } = new();
 
@@ -67,7 +78,7 @@ internal sealed class UserSettings
     // in a replacement would send the message early. Each one becomes a space.
     private static string Plain(string text) => text.Any(char.IsControl) ? new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()) : text;
 
-    internal string ApplyDictionary(string text)
+    internal string ApplyDictionary(string text, List<(string From, string To)>? applied = null)
     {
         if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 }) return text;
         // Match complete words/phrases, favor longer rules, substitute once (not recursively).
@@ -83,10 +94,37 @@ internal sealed class UserSettings
         try
         {
             return Regex.Replace(text, @"(?<![\p{L}\p{M}\p{N}_])(?:" + alternatives + @")(?![\p{L}\p{M}\p{N}_])",
-                m => bySource.TryGetValue(m.Value, out var replacement) ? Plain(replacement) : m.Value,
+                m =>
+                {
+                    if (!bySource.TryGetValue(m.Value, out var replacement)) return m.Value;
+                    var plain = Plain(replacement);
+                    if (applied != null && !applied.Any(a => string.Equals(a.From, m.Value, StringComparison.OrdinalIgnoreCase))) applied.Add((m.Value, plain));
+                    return plain;
+                },
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
         }
         catch (RegexMatchTimeoutException) { return text; }
+    }
+
+    // While words stream, the last words may still grow into a longer dictionary phrase
+    // ("клод" before "код" for "клод код"). They are held back until the next word
+    // shows whether the phrase completes, so typed text does not have to be corrected.
+    internal string WithoutPartialRule(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 }) return text;
+        var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var phrases = Dictionary
+            .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From))
+            .Select(r => r.From.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(p => p.Length > 1)
+            .ToArray();
+        for (int k = Math.Min(words.Length, phrases.Select(p => p.Length - 1).DefaultIfEmpty(0).Max()); k > 0; k--)
+        {
+            var tail = words[^k..];
+            if (phrases.Any(p => p.Length > k && p.Take(k).SequenceEqual(tail, StringComparer.OrdinalIgnoreCase)))
+                return string.Join(" ", words[..^k]);
+        }
+        return text;
     }
 
     // After an update SparkSay runs from a new version folder, and older folders are

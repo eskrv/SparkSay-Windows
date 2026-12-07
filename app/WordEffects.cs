@@ -140,6 +140,21 @@ internal sealed class WordEffects : IDisposable
         visual.Refresh();
     }
 
+    /// <summary>
+    /// One word's flight drawn into another picture, such as the settings' miniature
+    /// of a dictation. The drawing is the same as on screen; the caller keeps the clock.
+    /// </summary>
+    internal sealed class Sample
+    {
+        private static readonly FlightVisual Painter = new();
+        private readonly Flight flight;
+        private Sample(Flight flight) => this.flight = flight;
+        internal double Duration => flight.Duration;
+        internal static Sample? Create(string? effect, Point from, Point to, string word, double duration, double opacity, double size, int seed) =>
+            TryEffect(effect, out var kind) ? new Sample(new Flight(kind, from, to, word, 0, duration, Math.Clamp(opacity, .05, 1), size, seed)) : null;
+        internal void Paint(DrawingContext dc, double age) => Painter.Paint(dc, flight, age);
+    }
+
     private static bool TryEffect(string? name, out EffectKind kind)
     {
         switch (name?.Trim().ToLowerInvariant())

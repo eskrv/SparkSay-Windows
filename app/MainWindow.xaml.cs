@@ -26,7 +26,7 @@ public partial class MainWindow : Window
         InitializeComponent(); var version = typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "-"; SidebarVersion.Text = "\u0412\u0435\u0440\u0441\u0438\u044f " + version; InstalledVersion.Text = "\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u043d\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f: " + version; RefreshHistory(); RefreshModel(); RefreshStats(); ThemeChoice.SelectedIndex = settings.Theme == "dark" ? 2 : settings.Theme == "light" ? 1 : 0; SyncThemeSegments(); ApplyTheme(settings.Theme == "dark" || settings.Theme == "system" && SystemDark()); Navigate(DictationPage);
         HotkeyText.Text = settings.Hotkey; InsertionChoice.SelectedIndex = settings.InsertAfterDictation ? 1 : 0; RefreshInsertionDescription();
         ShowSavedSettings(); ShowInTaskbar = settings.ShowTaskbar;
-        RefreshDictionary(); loaded = true;
+        RefreshDictionary(); InsertionInfo.ToolTip = new ToolTip { Content = InsertionDemo.Explanation(() => (settings.Effect, settings.EffectOpacity)) }; loaded = true;
         if (!verification) { try { settings.RefreshLaunchAtLogin(); } catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { } } RefreshShortcutHint(); previewTimer.Tick += (_, _) => DrainPreview(); demoClock.Tick += (_, _) => DemoTick();
         if (verification) { Closed += (_, _) => overlay.Dispose(); return; }
         previewTimer.Start();
@@ -137,10 +137,65 @@ public partial class MainWindow : Window
         Resources["ThumbFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#B7B7B7":"#FFFFFF")); Resources["ButtonFill"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#383838":"#E9E9E9")); Resources["SegmentSelected"]=new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(dark?"#565656":"#CACACA")); var keys = new[] { "Surface", "Sidebar", "Card", "Ink", "Muted", "BorderColor", "Accent", "AccentFill" };
         for (int i = 0; i < keys.Length; i++) Resources[keys[i]] = new System.Windows.Media.SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(palette[i]));
     }
-    private void DictionaryInputsChanged(object s,TextChangedEventArgs e){if(AddRuleButton!=null)AddRuleButton.IsEnabled=!string.IsNullOrWhiteSpace(ReplacementFrom?.Text)&&!string.IsNullOrWhiteSpace(ReplacementTo?.Text);} private void RefreshDictionary() { ReplacementList.ItemsSource = null; ReplacementList.ItemsSource = settings.Dictionary; DictionaryCount.Text=$"Правил: {settings.Dictionary.Count}";ClearDictionaryButton.IsEnabled=settings.Dictionary.Count>0;DeleteRuleButton.Visibility=settings.Dictionary.Count>0?Visibility.Visible:Visibility.Collapsed;EmptyDictionary.Visibility=settings.Dictionary.Count==0?Visibility.Visible:Visibility.Collapsed; }
-    private void AddReplacement(object s, RoutedEventArgs e) { if (busy||recording!=null)return; if (string.IsNullOrWhiteSpace(ReplacementFrom.Text)||string.IsNullOrWhiteSpace(ReplacementTo.Text)) return; if(settings.Dictionary.Count>=250&&!settings.Dictionary.Any(r=>r.From.Equals(ReplacementFrom.Text.Trim(),StringComparison.OrdinalIgnoreCase))){MessageBox.Show("Достигнут лимит: 250 правил.","SparkSay");return;} settings.Dictionary.RemoveAll(r => r.From.Equals(ReplacementFrom.Text.Trim(), StringComparison.OrdinalIgnoreCase)); settings.Dictionary.Add(new(ReplacementFrom.Text.Trim(), ReplacementTo.Text)); settings.Save(); RefreshDictionary(); ReplacementFrom.Clear(); ReplacementTo.Clear(); }
+    // The list shows one entry per replacement with every way it is recognised;
+    // the settings keep one rule per variant. Entries are edited in a small window.
+    private void RefreshDictionary()
+    {
+        var groups=DictionaryGroup.From(settings.Dictionary);
+        ReplacementList.ItemsSource = null; ReplacementList.ItemsSource = groups;
+        DictionaryCount.Text=groups.Count==settings.Dictionary.Count?$"Замен: {groups.Count}":$"Замен: {groups.Count} · вариантов: {settings.Dictionary.Count}";
+        ClearDictionaryButton.IsEnabled=settings.Dictionary.Count>0;
+        var any=settings.Dictionary.Count>0?Visibility.Visible:Visibility.Collapsed;DeleteRuleButton.Visibility=any;EditRuleButton.Visibility=any;
+        EmptyDictionary.Visibility=settings.Dictionary.Count==0?Visibility.Visible:Visibility.Collapsed;
+        LearnToggle.IsChecked=settings.LearnCorrections;ShowReplacementsToggle.IsChecked=settings.ShowReplacements;ReplacementsChoice.SelectedIndex=settings.ShowReplacements?1:0;
+    }
+    private void NewReplacement(object s,RoutedEventArgs e)=>OpenEntry(null);
+    private void EditReplacement(object s,RoutedEventArgs e){if(ReplacementList.SelectedItem is DictionaryGroup g)OpenEntry(g);}
+    private void OpenEntry(DictionaryGroup? entry)
+    {
+        if(busy||recording!=null){Status.Text="Сначала завершите диктовку.";return;}
+        var editor=new DictionaryEntryWindow(this,entry?.To,entry?.Variants??new List<string>());
+        if(editor.ShowDialog()!=true)return;
+        var previousTo=entry?.To;
+        if(editor.DeleteRequested){settings.Dictionary.RemoveAll(r=>r.To==previousTo);}
+        else
+        {
+            // The entry's own variants are replaced; a variant taken from another entry moves here.
+            var kept=settings.Dictionary.Where(r=>!editor.Variants.Contains(r.From,StringComparer.OrdinalIgnoreCase)&&(previousTo==null||r.To!=previousTo)).ToList();
+            if(kept.Count+editor.Variants.Count>250){MessageBox.Show("Достигнут лимит: 250 вариантов.","SparkSay");return;}
+            settings.Dictionary=kept;settings.Dictionary.AddRange(editor.Variants.Select(v=>new ReplacementRule(v,editor.Replacement)));
+        }
+        settings.Save();RefreshDictionary();
+    }
     private void ClearDictionary(object s,RoutedEventArgs e){if(busy||recording!=null||settings.Dictionary.Count==0||MessageBox.Show("Удалить все правила?","SparkSay",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;settings.Dictionary.Clear();settings.Save();RefreshDictionary();}
-    private void DeleteReplacement(object s, RoutedEventArgs e) { if (busy||recording!=null)return; if (ReplacementList.SelectedItem is ReplacementRule r) { settings.Dictionary.Remove(r); settings.Save(); RefreshDictionary(); } }
+    private void DeleteReplacement(object s, RoutedEventArgs e) { if (busy||recording!=null)return; if (ReplacementList.SelectedItem is DictionaryGroup g) { settings.Dictionary.RemoveAll(r=>r.To==g.To); settings.Save(); RefreshDictionary(); } }
+    // One setting, shown as a checkbox in the dictionary and as a choice in the settings.
+    private void ShowReplacementsChanged(object s,RoutedEventArgs e){if(!loaded)return;SetShowReplacements(ShowReplacementsToggle.IsChecked==true);}
+    private void ReplacementsChoiceChanged(object s,SelectionChangedEventArgs e){if(!loaded||ReplacementsChoice==null)return;SetShowReplacements(ReplacementsChoice.SelectedIndex==1);}
+    private void SetShowReplacements(bool show){if(settings.ShowReplacements==show)return;settings.ShowReplacements=show;ShowReplacementsToggle.IsChecked=show;ReplacementsChoice.SelectedIndex=show?1:0;settings.Save();}
+    private void LearnToggleChanged(object s,RoutedEventArgs e){if(!loaded)return;settings.LearnCorrections=LearnToggle.IsChecked==true;settings.Save();if(!settings.LearnCorrections)correctionWatch?.Stop();}
+
+    private List<(string From, string To)>? pendingLearned; private CorrectionWatch? correctionWatch; private CorrectionToast? correctionToast;
+    // Words retyped after a dictation join the dictionary; the card offers to take them back.
+    private void Learned(List<(string From, string To)> found)
+    {
+        if(!settings.LearnCorrections)return;
+        // A fix made right before the next dictation is added once that dictation ends.
+        if(busy||recording!=null){pendingLearned=found;return;}
+        var previous=settings.Dictionary.ToList();var added=new List<(string From,string To)>();
+        foreach(var (from,to) in found)
+        {
+            if(settings.Dictionary.Any(r=>r.From.Equals(from,StringComparison.OrdinalIgnoreCase)&&r.To==to))continue;
+            if(settings.Dictionary.Count>=250)break;
+            settings.Dictionary.RemoveAll(r=>r.From.Equals(from,StringComparison.OrdinalIgnoreCase));
+            settings.Dictionary.Add(new(from,to));added.Add((from,to));
+        }
+        if(added.Count==0)return;
+        try{settings.Save();}catch{settings.Dictionary=previous;return;}
+        RefreshDictionary();DeliveryLog.Write($"learn:added rules={added.Count}");
+        correctionToast??=new CorrectionToast();
+        correctionToast.Show(added,settings.OverlayAtTop,()=>{settings.Dictionary=previous;try{settings.Save();}catch{}RefreshDictionary();DeliveryLog.Write("learn:undone");});
+    }
     private void RecognitionLanguageChanged(object s, SelectionChangedEventArgs e)
     {
         if (!loaded) return;
@@ -303,8 +358,8 @@ public partial class MainWindow : Window
     }
     // While a modifier is physically held, typed characters would be taken for shortcuts,
     // so live words wait for the release. The dedicated right Ctrl and F-keys have no such limit.
-    private string HoldStreamingNote() => settings.PushToTalk && GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk) && (mods != 0 || vk is >= 0xA0 and <= 0xA5 && vk != 0xA3)
-        ? " С этой клавишей в браузерах слова появятся после отпускания. Для потокового ввода при удержании выберите правый Ctrl или F-клавишу." : "";
+    private string HoldStreamingNote() => settings.PushToTalk && GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk) && (mods != 0 && vk != 0 || vk is >= 0xA0 and <= 0xA5 && vk != 0xA3)
+        ? " С этой клавишей в браузерах слова появятся после отпускания. Для потокового ввода при удержании выберите правый Ctrl, Ctrl + Win или F-клавишу." : "";
     private bool ConfigureHotkey()
     {
         if (hotkey == null || !GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk)) { HotkeyStatus.Text = "Некорректное сочетание."; return false; }
@@ -321,8 +376,9 @@ public partial class MainWindow : Window
     private async Task Begin(bool system)
     {
         if(updateBusy)return;
+        correctionWatch?.Stop(); correctionWatch=null; correctionToast?.Hide();
         if (settings.ModelId == "tinyasr" ? !ModelFiles.Available : AdditionalModels.Find(settings.ModelId) is not { } selected || !AdditionalModels.IsInstalled(selected)) { Status.Text = "Скачайте выбранную модель."; return; }
-        busy = true; global = system; stopPending = false; cancelRequested = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; lastPreview = ""; latestStable=""; latestCommitted=""; liveRevision.Reset(); previewChangedAt=Environment.TickCount64;
+        busy = true; global = system; stopPending = false; cancelRequested = false; deliveryFailed = false; nextLiveAttempt = 0; delivered = ""; liveRaw = ""; lastPreview = ""; latestStable=""; latestCommitted=""; liveRevision.Reset(); previewChangedAt=Environment.TickCount64;
         originalWindow = system ? DesktopTarget.ForegroundWindow() : 0; target = null; fallbackTarget = null; RecordButton.IsEnabled = false;
         try
         {
@@ -364,9 +420,26 @@ public partial class MainWindow : Window
     }
     private void TryLiveDelivery()
     {
-        if(settings.InsertAfterDictation||busy||!global||target==null||deliveryFailed||recording==null||settings.Dictionary.Count!=0||!deliveryTask.IsCompleted||Environment.TickCount64<nextLiveAttempt)return;
-        var stable = liveRevision.Next(delivered, latestStable, latestCommitted, Environment.TickCount64);
-        if(stable != null) deliveryTask=DeliverAsync(stable,true);
+        if(settings.InsertAfterDictation||busy||!global||target==null||deliveryFailed||recording==null||!deliveryTask.IsCompleted||Environment.TickCount64<nextLiveAttempt)return;
+        if(settings.Dictionary.Count==0)
+        {
+            var stable = liveRevision.Next(delivered, latestStable, latestCommitted, Environment.TickCount64);
+            if(stable != null) deliveryTask=DeliverAsync(stable,true);
+            return;
+        }
+        // With a dictionary the revision policy follows the recognised words, and the
+        // field receives them with the replacements applied.
+        var raw = liveRevision.Next(liveRaw, latestStable, latestCommitted, Environment.TickCount64);
+        if(raw == null) return;
+        raw = settings.WithoutPartialRule(raw);
+        if(raw.Length == 0 || raw == liveRaw) return;
+        deliveryTask=DeliverDictionaryAsync(raw, settings.ApplyDictionary(raw));
+    }
+    private string liveRaw = "";
+    private async Task DeliverDictionaryAsync(string raw, string text)
+    {
+        await DeliverAsync(text, true);
+        if(delivered == text) liveRaw = raw;
     }
     private async Task DeliverAsync(string text, bool live = false)
     {
@@ -410,12 +483,14 @@ public partial class MainWindow : Window
         if (busy || recording == null) return;
         busy = true; RecordButton.IsEnabled = false; Status.Text = "Обработка…";if(global)overlay.Processing();
         var active = recording; var wasGlobal = global; bool recovered = false, compatibilityPasted = false;
-        string final = "", message = "Готово", notice = "";
+        string final = "", message = "Готово", notice = "", replacementNote = "";
         try
         {
             var transcript = await active.StopAsync();
             // A shortcut that merely shared the dictation key leaves no text behind.
-            final = cancelRequested ? "" : settings.ApplyDictionary(transcript);
+            var replaced = new List<(string From, string To)>();
+            final = cancelRequested ? "" : settings.ApplyDictionary(transcript, replaced);
+            if (settings.ShowReplacements && replaced.Count > 0) replacementNote = "Заменено: " + string.Join(",  ", replaced.Select(r => r.From + " → " + r.To));
             if (active.DeviceLost) message = "Микрофон отключился · распознано записанное";
               if (!string.IsNullOrWhiteSpace(final) && settings.KeepHistory)
               {
@@ -434,6 +509,7 @@ public partial class MainWindow : Window
                     if (deliveryFailed && target != null && await Task.Run(target.CanRetry)) { deliveryFailed = false; DeliveryLog.Write("delivery:retry-at-final"); }
                     await DeliverAsync(final);
                     for (int retry=0; !settings.InsertAfterDictation && retry<3 && target!=null && delivered!=final && !deliveryFailed;retry++){await Task.Delay(200);await DeliverAsync(final);}
+                    if (settings.LearnCorrections && target != null && !deliveryFailed && delivered == final) correctionWatch = CorrectionWatch.Start(target, Learned);
                     // No live writes were possible if no verified target was ever captured.
                     // Do not try a blind paste after any attempted or uncertain write.
                     if (DesktopTarget.PasteFallback.Eligible(target != null, deliveryFailed, delivered, fallbackTarget != null) && fallbackTarget != null)
@@ -469,7 +545,7 @@ public partial class MainWindow : Window
         finally
         {
             recording = null; Interlocked.Exchange(ref pendingPreview, null); RecordButton.Content = "♩  Начать запись"; Meter.Visibility=Visibility.Collapsed; CopyResultButton.IsEnabled=!string.IsNullOrWhiteSpace(Result.Text); RecordButton.IsEnabled = true; busy = false; Status.Text = message;
-            if (wasGlobal) overlay.End(recovered ? notice : message == "Готово" ? null : message); global = false; target = null; fallbackTarget = null;
+            if (wasGlobal) { if (recovered || message != "Готово" || replacementNote.Length == 0) overlay.End(recovered ? notice : message == "Готово" ? null : message); else overlay.End(replacementNote, TimeSpan.FromSeconds(3)); } global = false; target = null; fallbackTarget = null; if (pendingLearned is { } waiting) { pendingLearned = null; Learned(waiting); }
         }
     }
     private void CopyResult(object s, RoutedEventArgs e) { if (!string.IsNullOrWhiteSpace(Result.Text)) CopyText(Result.Text); }

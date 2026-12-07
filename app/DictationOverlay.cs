@@ -158,7 +158,7 @@ internal sealed class DictationOverlay : IDisposable
         transcriptBox.Visibility=Visibility.Visible;
     }
 
-    internal void End(string? message = null)
+    internal void End(string? message = null, TimeSpan? hold = null)
     {
         panel.Dispatcher.VerifyAccess();
         if (disposed) return;
@@ -174,6 +174,7 @@ internal sealed class DictationOverlay : IDisposable
             transcriptBox.Margin = new Thickness(0);
             // Keep the panel at the same edge rather than causing a focus change.
             panel.ShowOn(workArea, topEdge, 476, 52);
+            hideTimer.Interval = hold ?? TimeSpan.FromMilliseconds(1500);
             hideTimer.Start();
         }
     }
@@ -374,8 +375,11 @@ internal sealed class OverlayWindow : Window
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
-    internal OverlayWindow()
+    private readonly bool interactive;
+    internal OverlayWindow(bool interactive = false)
     {
+        // An interactive panel takes clicks (an undo button) but still never takes focus.
+        this.interactive = interactive;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = !composed;
         Background = Brushes.Transparent;
@@ -384,7 +388,7 @@ internal sealed class OverlayWindow : Window
         ShowInTaskbar = false;
         Focusable = false;
         ResizeMode = ResizeMode.NoResize;
-        IsHitTestVisible = false;
+        IsHitTestVisible = interactive;
         SourceInitialized += (_, _) =>
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -396,7 +400,7 @@ internal sealed class OverlayWindow : Window
                 SetWindowLongPtr(hwnd, GwlStyle, new IntPtr((plain & ~WsFrameBits) | WsPopup));
             }
             long style = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(style | WsExNoActivate | WsExTransparent | WsExToolWindow | (composed ? WsExLayered : 0)));
+            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(style | WsExNoActivate | (interactive ? 0 : WsExTransparent) | WsExToolWindow | (composed ? WsExLayered : 0)));
             if (composed)
             {
                 SetLayeredWindowAttributes(hwnd, 0, 255, 2);
@@ -409,13 +413,19 @@ internal sealed class OverlayWindow : Window
                 value = 1; DwmSetWindowAttribute(hwnd, 2, ref value, sizeof(int));
                 SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, NoMove | NoSize | NoZOrder | NoActivate | FrameChanged);
             }
-            if (HwndSource.FromHwnd(hwnd) is HwndSource source) source.AddHook(WndProc);
+            if (HwndSource.FromHwnd(hwnd) is HwndSource source) source.AddHook(interactive ? NoActivateProc : WndProc);
         };
     }
 
     private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
         if (msg == 0x0084) { handled = true; return new IntPtr(-1); } // HTTRANSPARENT
+        if (msg == 0x0021) { handled = true; return new IntPtr(3); } // MA_NOACTIVATE
+        return IntPtr.Zero;
+    }
+
+    private static IntPtr NoActivateProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
+    {
         if (msg == 0x0021) { handled = true; return new IntPtr(3); } // MA_NOACTIVATE
         return IntPtr.Zero;
     }

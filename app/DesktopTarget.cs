@@ -19,6 +19,30 @@ internal sealed class DesktopTarget
     private string written = ""; private readonly string lead;
     internal string Inserted => written.Length > lead.Length ? written[lead.Length..] : "";
     internal bool HasUnconfirmedWrite => writeUncertain;
+    internal nint Window => foreground;
+    // The field as SparkSay left it, and where the dictation sits in it.
+    internal bool TryGetResult(out string text, out int from, out int to)
+    {
+        text = expected; from = to = 0;
+        var inserted = Inserted;
+        if (!hasWritten || inserted.Length == 0) return false;
+        int at = start + lead.Length;
+        if (at < 0 || at + inserted.Length > expected.Length || string.CompareOrdinal(expected, at, inserted, 0, inserted.Length) != 0)
+            at = expected.LastIndexOf(inserted, StringComparison.Ordinal);
+        if (at < 0) return false;
+        from = at; to = at + inserted.Length; return true;
+    }
+    // The field's text now, or null once it cannot be read.
+    internal string? ReadText()
+    {
+        try
+        {
+            if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var p) || p is not TextPattern t) return null;
+            var text = t.DocumentRange.GetText(50001);
+            return text.Length > 50000 ? null : text;
+        }
+        catch { return null; }
+    }
     private DesktopTarget(AutomationElement e, nint foreground, string original, int start, int end)
     {
         element = e; this.foreground = foreground; baseline = original; expected = original; this.start = start; this.end = end; mayExposePlaceholder = IsRichEditor(e) && (original.TrimEnd('\r', '\n') == e.Current.Name || original.TrimEnd('\r', '\n') == e.Current.HelpText || original.TrimEnd('\r', '\n') == "Send a message" || original.TrimEnd('\r', '\n') == "\u041e\u0442\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0441\u043e\u043e\u0431\u0449\u0435\u043d\u0438\u0435");
@@ -316,7 +340,9 @@ internal sealed class DesktopTarget
                 if (focused.TryGetCurrentPattern(TextPattern.Pattern, out var p) && p is TextPattern current)
                 {
                     var observed = current.DocumentRange.GetText(50001);
-                    if (!placeholder && !hasWritten && IsRichEditor(element) &&
+                    // Any editor may put the text after a trailing space the caret was reported
+                    // before; the field must then hold the original text plus our request exactly.
+                    if (!placeholder && !hasWritten &&
                         GetRange(current,out int la,out int lb) && la==lb &&
                         TryReconcileMovedSeparator(baseline,start,end,text,observed,la))
                     {
@@ -349,7 +375,7 @@ internal sealed class DesktopTarget
         var focused=AutomationElement.FocusedElement;
         if(focused==null||focused.Current.IsPassword||!Automation.Compare(focused,element)||!focused.TryGetCurrentPattern(TextPattern.Pattern,out var p)||p is not TextPattern t||!Editable(focused,t))return false;
         var observed=t.DocumentRange.GetText(50001);
-        if (!pendingPlaceholder && !hasWritten && IsRichEditor(element) &&
+        if (!pendingPlaceholder && !hasWritten &&
             GetRange(t,out int la,out int lb) && la==lb &&
             TryReconcileMovedSeparator(baseline,start,end,pendingText,observed,la))
         {
@@ -430,6 +456,8 @@ internal sealed class DesktopTarget
             int common=0;var want=pendingExpected??"";while(common<observed.Length&&common<want.Length&&Equivalent(observed[common].ToString(),want[common].ToString()))common++;
             DeliveryLog.Write($"apply:shape-diff first={common} baseline-end-space={baseline.Length>0&&char.IsWhiteSpace(baseline[^1])} expected-end-space={want.Length>0&&char.IsWhiteSpace(want[^1])} requested-start-space={pendingText?.Length>0&&char.IsWhiteSpace(pendingText[0])}");
             DeliveryLog.Write($"apply:shape original={baseline.Length} expected={pendingExpected?.Length??0} observed={observed.Length} requested={pendingText?.Length??0} inserted={written.Length} placeholder={pendingPlaceholder} structuralEmpty={IsStructuralEmpty(baseline)} caret={(range?a:-1)}:{(range?b:-1)} terminalLf={observed.EndsWith("\n")} exactRequested={pendingText!=null&&Equivalent(observed.TrimEnd('\r','\n'),pendingText)}");
+            // Where the dictation was placed and what kind of editor holds it; no text is logged.
+            DeliveryLog.Write($"apply:shape-target start={start} end={end} rich={IsRichEditor(element)} framework={f.Current.FrameworkId} class={f.Current.ClassName} appended-at-end={pendingText!=null&&Equivalent(observed,baseline+pendingText)} double-space={observed.Replace(' ',' ').Contains("  ")}");
         }catch{}
     }
     internal static bool TryRebaseInitialAppend(string original,int a,int b,string requested,string actual,int caret,out string rebased)

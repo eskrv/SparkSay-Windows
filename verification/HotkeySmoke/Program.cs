@@ -156,6 +156,44 @@ Console.WriteLine("Hotkey parsing, toggle/hold, release, conflicts, right Alt po
     Console.WriteLine("Modifier-only chord (Ctrl+Win) hold, tap, cancel and Start mask passed.");
 }
 
+// A held Ctrl+Win is hidden from Windows so that dictated text is not taken for shortcuts.
+{
+    bool others = false;
+    var filter = new ModifierChordFilter(Parse("Ctrl+Win"), () => others);
+    var inj = new List<(int Vk, bool Up)>();
+    ChordVerdict Step(int vk, bool down, long t, out ChordSignal s) { inj.Clear(); return filter.Handle(vk, down, t, inj, out s); }
+    ChordSignal sig;
+    Require(Step(0xA2, true, 0, out sig) == ChordVerdict.Pass && sig == ChordSignal.None, "Ctrl alone reaches Windows");
+    Require(Step(0xA2, true, 30, out sig) == ChordVerdict.Pass, "Ctrl repeat before the chord passes");
+    Require(Step(0x5B, true, 50, out sig) == ChordVerdict.Swallow && sig == ChordSignal.Pressed, "Win completes the chord and is hidden");
+    Require(inj.SequenceEqual(new[] {(0xA2, true)}), "Windows is told Ctrl was released; no Start mask needed");
+    Require(Step(0xA2, true, 2000, out sig) == ChordVerdict.Swallow && Step(0x5B, true, 2000, out sig) == ChordVerdict.Swallow && sig == ChordSignal.None, "repeats hidden");
+    Require(Step(0x41, true, 2100, out sig) == ChordVerdict.Pass && sig == ChordSignal.None, "a late key does not cancel");
+    Step(0x41, false, 2150, out _);
+    Require(Step(0x5B, false, 2200, out sig) == ChordVerdict.Swallow && sig == ChordSignal.Released, "releasing Win ends the dictation");
+    Require(Step(0xA2, true, 2210, out sig) == ChordVerdict.Swallow && Step(0xA2, false, 2300, out sig) == ChordVerdict.Swallow && sig == ChordSignal.None, "the rest of the chord stays hidden until released");
+    Require(Step(0xA2, true, 3000, out sig) == ChordVerdict.Pass, "idle again afterwards");
+    Step(0xA2, false, 3010, out _);
+
+    Require(Step(0x5B, true, 4000, out sig) == ChordVerdict.Pass, "Win first reaches Windows");
+    Require(Step(0xA2, true, 4050, out sig) == ChordVerdict.Swallow && sig == ChordSignal.Pressed, "Ctrl completes the chord");
+    Require(inj.SequenceEqual(new[] {(0xE8, false), (0xE8, true), (0x5B, true)}), "Start is masked before Win is released to Windows");
+    Require(Step(0x27, true, 4200, out sig) == ChordVerdict.SwallowAndReplay && sig == ChordSignal.Cancelled, "Ctrl+Win+Right cancels");
+    Require(inj.SequenceEqual(new[] {(0x5B, false), (0xA2, false)}), "the chord is pressed again before the arrow is replayed");
+    Require(Step(0x27, false, 4250, out _) == ChordVerdict.Pass && Step(0x5B, false, 4300, out _) == ChordVerdict.Pass && Step(0xA2, false, 4350, out _) == ChordVerdict.Pass, "after a cancel Windows sees the releases");
+
+    others = true;
+    Require(Step(0xA2, true, 5000, out _) == ChordVerdict.Pass && Step(0x5B, true, 5010, out sig) == ChordVerdict.Pass && sig == ChordSignal.None, "with Shift held it is a shortcut, not dictation");
+    others = false;
+    Require(Step(0x5B, true, 5100, out sig) == ChordVerdict.Pass && sig == ChordSignal.None, "a repeat does not start dictation mid-shortcut");
+    Step(0x5B, false, 5200, out _); Step(0xA2, false, 5200, out _);
+
+    Step(0xA2, true, 6000, out _); Step(0x5B, true, 6010, out sig);
+    Require(sig == ChordSignal.Pressed && filter.Release() && !filter.Release(), "lock screen releases a held chord once");
+    Require(Step(0xA2, true, 7000, out _) == ChordVerdict.Pass, "fresh after release");
+    Console.WriteLine("Held Ctrl+Win hiding, Start mask, shortcut cancel and lock release passed.");
+}
+
 // The dedicated key hook runs on its own thread and stops when asked.
 {
     var watch = System.Diagnostics.Stopwatch.StartNew();

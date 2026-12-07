@@ -29,6 +29,41 @@ try
     Require(File.ReadAllText(preferences + ".bad") == "{", "Corrupt settings kept beside the defaults");
     settings.Dictionary = [new("новая строка", "\n"), new("таб", "a\tb")];
     Require(settings.ApplyDictionary("раз новая строка два таб") == "раз   два a b", "Control characters in replacements become spaces");
+    settings.Dictionary = [new("вижуал студио", "Visual studio"), new("спарк", "Spark"), new("один два три", "123")];
+    Require(settings.WithoutPartialRule("это вижуал") == "это", "a word that may start a phrase waits");
+    Require(settings.WithoutPartialRule("это Вижуал студио") == "это Вижуал студио", "a completed phrase is delivered");
+    Require(settings.WithoutPartialRule("это вижуал и") == "это вижуал и", "an abandoned phrase is delivered");
+    Require(settings.WithoutPartialRule("раз один два") == "раз", "two words of a three-word phrase wait");
+    Require(settings.WithoutPartialRule("вижуал,") == "вижуал,", "punctuation ends a phrase");
+    Require(settings.WithoutPartialRule("спарк") == "спарк", "single-word rules never wait");
+    Require(settings.ApplyDictionary(settings.WithoutPartialRule("это вижуал студио и спарк")) == "это Visual studio и Spark", "live text gets the replacements");
+    {
+        // The field before: earlier text, then the dictation.
+        const string lead = "Привет! ", said = "я пишу в вижуал студио про гитхаб и кота";
+        string before = lead + said; int s = lead.Length, e = before.Length;
+        string Learn(string after) => string.Join("; ", CorrectionLearner.Find(before, s, e, after).Select(x => x.From + "→" + x.To));
+        Require(Learn(lead + "я пишу в Visual Studio про гитхаб и кота") == "вижуал студио→Visual Studio", "phrase correction: " + Learn(lead + "я пишу в Visual Studio про гитхаб и кота"));
+        Require(Learn(lead + "я пишу в вижуал студио про GitHub и кота") == "гитхаб→GitHub", "single word");
+        Require(Learn(lead + "я пишу в Visual студио про GitHub и кота") == "вижуал→Visual; гитхаб→GitHub", "two separate fixes");
+        Require(Learn(lead + "я пишу в вижуал студио про гитхаб и кота.") == "", "punctuation teaches nothing");
+        Require(Learn(lead + "Я пишу в вижуал студио про гитхаб и кота") == "", "letter case teaches nothing");
+        Require(Learn(lead + "я пишу в вижуал студио про гитхаб и собаку") == "", "a different word is not a recognition error");
+        Require(Learn(lead + "я пишу в вижуал студио про гитхаб и кота, а ещё про погоду") == "", "added text teaches nothing");
+        Require(Learn("Пока! " + said) == "", "edits outside the dictation are ignored");
+        Require(Learn(lead + "я пишу в вижуал студио про гитха и кота") == "", "a word still being typed teaches nothing");
+        Require(Learn(lead + "совсем другой текст") == "", "a rewrite teaches nothing");
+        Require(Learn(lead + "я пишу в вижуал студио про гитхаб и кота" ) == "", "unchanged");
+        Require(Learn("") == "", "field cleared (message sent)");
+    }
+    {
+        var groups = DictionaryGroup.From([new("вижуал студио", "Visual Studio"), new("спарк", "Spark"), new("Вижуал-студио", "Visual Studio")]);
+        Require(groups.Count == 2 && groups[0].To == "Visual Studio" && groups[0].Sources == "вижуал студио,  Вижуал-студио" && groups[1].Variants.Single() == "спарк", "variants grouped under one replacement");
+    }
+    {
+        var applied = new List<(string From, string To)>();
+        settings.Dictionary = [new("вижуал студио", "Visual Studio"), new("спарк", "Spark")];
+        Require(settings.ApplyDictionary("Вижуал студио и спарк, спарк", applied) == "Visual Studio и Spark, Spark" && applied.Count == 2 && applied[0] == ("Вижуал студио", "Visual Studio"), "applied replacements are reported once each");
+    }
     var stats = DictationStatistics.Load(statistics);
     stats.Record("Привет, мир!", TimeSpan.FromSeconds(2));
     stats.Record("    ", TimeSpan.FromSeconds(10));
