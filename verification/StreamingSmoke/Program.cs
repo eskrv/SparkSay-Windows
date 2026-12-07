@@ -8,7 +8,8 @@ int failures = 0;
 void Require(bool condition, string message)
 {
     Console.WriteLine((condition ? "PASS " : "FAIL ") + message);
-    if (!condition) failures++;
+    if (!condition)
+        failures++;
 }
 
 const string speech = "привет это пример диктовки про спарк и вижуал студио и ещё немного текста в конце";
@@ -35,9 +36,12 @@ void Scenario(string name, List<ReplacementRule> rules)
     void Offer()
     {
         var stable = string.Join(" ", transcript.Stable);
-        if (live.Next(settings, field, stable, transcript.Final, clock) is not { } next) return;
+        if (live.Next(settings, field, stable, transcript.Final, clock) is not { } next)
+            return;
         // The field accepts the write, as a working editor does.
-        field = next.Text; live.Confirmed(next.Raw); writes.Add((clock, field));
+        field = next.Text;
+        live.Confirmed(next.Raw);
+        writes.Add((clock, field));
     }
     // The recogniser repeats the growing hypothesis; a sentence is committed every 6 words.
     int committedWords = 0;
@@ -46,21 +50,32 @@ void Scenario(string name, List<ReplacementRule> rules)
         int heard = (int)Math.Min(words.Length, clock / wordGap);
         if (clock <= speechEnds)
         {
-            if (heard - committedWords >= 6) { transcript.Consume(Event("commit", words[committedWords..(committedWords + 6)])); committedWords += 6; }
+            if (heard - committedWords >= 6)
+            {
+                transcript.Consume(Event("commit", words[committedWords..(committedWords + 6)]));
+                committedWords += 6;
+            }
             transcript.Consume(Event("partial", words[committedWords..heard]));
         }
-        else if (committedWords < words.Length) { transcript.Consume(Event("commit", words[committedWords..])); committedWords = words.Length; }
+        else if (committedWords < words.Length)
+        {
+            transcript.Consume(Event("commit", words[committedWords..]));
+            committedWords = words.Length;
+        }
         Offer();
     }
 
     var expected = settings.ApplyDictionary(speech);
     var during = writes.Where(w => w.At < speechEnds).ToList();
     Require(during.Count >= 5, $"{name}: text reaches the field while speaking ({during.Count} writes before the end)");
-    Require(during.Count > 0 && during[0].At < speechEnds / 3, $"{name}: the first words arrive early (at {(during.Count > 0 ? during[0].At : -1)} ms of {speechEnds})");
-    Require(writes.Zip(writes.Skip(1)).All(p => p.Second.Text.StartsWith(p.First.Text, StringComparison.Ordinal)), $"{name}: every write only appends");
+    Require(during.Count > 0 && during[0].At < speechEnds / 3,
+        $"{name}: the first words arrive early (at {(during.Count > 0 ? during[0].At : -1)} ms of {speechEnds})");
+    Require(writes.Zip(writes.Skip(1)).All(p => p.Second.Text.StartsWith(p.First.Text, StringComparison.Ordinal)),
+        $"{name}: every write only appends");
     Require(field == expected, $"{name}: the field ends with the full text \"{field}\"");
     foreach (var rule in rules)
-        Require(!during.Any(w => w.Text.Contains(rule.From, StringComparison.OrdinalIgnoreCase) && !expected.Contains(rule.From, StringComparison.OrdinalIgnoreCase)),
+        Require(!during.Any(w => w.Text.Contains(rule.From, StringComparison.OrdinalIgnoreCase)
+            && !expected.Contains(rule.From, StringComparison.OrdinalIgnoreCase)),
             $"{name}: \"{rule.From}\" never appears unreplaced");
 }
 

@@ -9,7 +9,11 @@ internal sealed class LiveDelivery
     private readonly LiveRevisionPolicy revision = new();
     // The recognised text behind the last confirmed delivery (dictionary case).
     internal string Raw { get; private set; } = "";
-    internal void Reset() { revision.Reset(); Raw = ""; }
+    internal void Reset()
+    {
+        revision.Reset();
+        Raw = "";
+    }
 
     // What to write now, or null to wait. `delivered` is what the field already holds.
     internal (string Raw, string Text)? Next(UserSettings settings, string delivered, string stable, string committed, long now)
@@ -20,9 +24,11 @@ internal sealed class LiveDelivery
             return next == null ? null : (next, next);
         }
         var raw = revision.Next(Raw, stable, committed, now);
-        if (raw == null) return null;
+        if (raw == null)
+            return null;
         raw = settings.WithoutPartialRule(raw);
-        if (raw.Length == 0 || raw == Raw) return null;
+        if (raw.Length == 0 || raw == Raw)
+            return null;
         return (raw, settings.ApplyDictionary(raw));
     }
 

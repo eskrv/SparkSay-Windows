@@ -23,10 +23,16 @@ internal sealed class TinyAsr : IDisposable
     {
         lock (CacheGate)
         {
-            if (cached == IntPtr.Zero) return;
+            if (cached == IntPtr.Zero)
+                return;
             long remaining = expires - Environment.TickCount64;
-            if (remaining > 0) { CacheTimer!.Change((int)remaining, Timeout.Infinite); return; }
-            tinyasr_free(cached); cached = IntPtr.Zero;
+            if (remaining > 0)
+            {
+                CacheTimer!.Change((int)remaining, Timeout.Infinite);
+                return;
+            }
+            tinyasr_free(cached);
+            cached = IntPtr.Zero;
         }
     }, null, Timeout.Infinite, Timeout.Infinite);
     internal static void ClearCache()
@@ -34,7 +40,11 @@ internal sealed class TinyAsr : IDisposable
         lock (CacheGate)
         {
             CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            if (cached != IntPtr.Zero) { tinyasr_free(cached); cached = IntPtr.Zero; }
+            if (cached != IntPtr.Zero)
+            {
+                tinyasr_free(cached);
+                cached = IntPtr.Zero;
+            }
         }
     }
     private static IntPtr RentModel()
@@ -45,17 +55,22 @@ internal sealed class TinyAsr : IDisposable
             {
                 if (Environment.TickCount64 < expires && ModelFiles.Available)
                 {
-                    var value = cached; cached = IntPtr.Zero;
+                    var value = cached;
+                    cached = IntPtr.Zero;
                     CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
                     return value;
                 }
-                tinyasr_free(cached); cached = IntPtr.Zero;
+                tinyasr_free(cached);
+                cached = IntPtr.Zero;
             }
         }
         ModelFiles.Verify();
-        var a = File.ReadAllBytes(ModelFiles.Asr); var v = File.ReadAllBytes(ModelFiles.Vad); var error = new byte[1024];
+        var a = File.ReadAllBytes(ModelFiles.Asr);
+        var v = File.ReadAllBytes(ModelFiles.Vad);
+        var error = new byte[1024];
         var loaded = tinyasr_load(a, (nuint)a.Length, v, (nuint)v.Length, error, (nuint)error.Length);
-        if (loaded == IntPtr.Zero) throw new InvalidOperationException(Encoding.UTF8.GetString(error).TrimEnd('\0'));
+        if (loaded == IntPtr.Zero)
+            throw new InvalidOperationException(Encoding.UTF8.GetString(error).TrimEnd('\0'));
         return loaded;
     }
     internal Transcript Transcript { get; } = new();
@@ -67,18 +82,37 @@ internal sealed class TinyAsr : IDisposable
             tinyasr_set_threads(model, (uint)Math.Min(4, Environment.ProcessorCount));
             var automatic = string.IsNullOrEmpty(language) || language == "auto";
             session = tinyasr_session_new(model, automatic ? "ru,en" : language, automatic ? "ru" : language, IntPtr.Zero, 4, 0);
-            if (session == IntPtr.Zero) throw new InvalidOperationException("Не удалось запустить TinyASR");
-            Push(new float[1600]); Push(new float[1600]);
+            if (session == IntPtr.Zero)
+                throw new InvalidOperationException("Не удалось запустить TinyASR");
+            Push(new float[1600]);
+            Push(new float[1600]);
         }
-        catch { Dispose(); throw; }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
     internal void Push(float[] samples) => Consume(tinyasr_session_push(session, samples, (nuint)samples.Length));
-    internal string Finish() { Consume(tinyasr_session_finish(session)); reusable = true; return Transcript.Final; }
+    internal string Finish()
+    {
+        Consume(tinyasr_session_finish(session));
+        reusable = true;
+        return Transcript.Final;
+    }
     internal string LastEventJson { get; private set; } = "[]";
-    private void Consume(IntPtr pointer) { LastEventJson = Marshal.PtrToStringUTF8(pointer) ?? throw new InvalidOperationException("Native result missing"); Transcript.Consume(LastEventJson); }
+    private void Consume(IntPtr pointer)
+    {
+        LastEventJson = Marshal.PtrToStringUTF8(pointer) ?? throw new InvalidOperationException("Native result missing");
+        Transcript.Consume(LastEventJson);
+    }
     public void Dispose()
     {
-        if (session != IntPtr.Zero) { tinyasr_session_free(session); session = IntPtr.Zero; }
+        if (session != IntPtr.Zero)
+        {
+            tinyasr_session_free(session);
+            session = IntPtr.Zero;
+        }
         if (model != IntPtr.Zero)
         {
             lock (CacheGate)
@@ -89,7 +123,8 @@ internal sealed class TinyAsr : IDisposable
                     expires = Environment.TickCount64 + IdleMilliseconds;
                     CacheTimer.Change(IdleMilliseconds, Timeout.Infinite);
                 }
-                else tinyasr_free(model);
+                else
+                    tinyasr_free(model);
                 model = IntPtr.Zero;
             }
         }

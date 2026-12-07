@@ -20,7 +20,8 @@ internal sealed class DictationOverlay : IDisposable
     private readonly DispatcherTimer hideTimer;
     private readonly WordEffects effects = new();
     private ScreenRect workArea;
-    private bool recording; private bool processing;
+    private bool recording;
+    private bool processing;
     private bool showText;
     private bool showWave;
     private bool topEdge;
@@ -80,21 +81,31 @@ internal sealed class DictationOverlay : IDisposable
         body.Children.Add(transcriptBox);
         panel.Content = body;
         hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
-        hideTimer.Tick += (_, _) => { hideTimer.Stop(); panel.Hide(); };
+        hideTimer.Tick += (_, _) =>
+        {
+            hideTimer.Stop();
+            panel.Hide();
+        };
         // Prepare the word effects while the application is idle, not during the first word.
-        panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => { if (!disposed) effects.Warm(); }));
+        panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
+        {
+            if (!disposed)
+                effects.Warm();
+        }));
     }
 
     internal void Begin(bool top, bool showText, bool showWave = true)
     {
         panel.Dispatcher.VerifyAccess();
-        if (disposed) return;
+        if (disposed)
+            return;
         hideTimer.Stop();
         effects.Clear();
         this.showText = showText;
         this.showWave = showWave || !showText;
         topEdge = top;
-        recording = true; processing=false;
+        recording = true;
+        processing = false;
         transcript.Text = "Говорите…";
         transcriptBox.Visibility = showText ? Visibility.Visible : Visibility.Collapsed;
         waveBox.Visibility = this.showWave ? Visibility.Visible : Visibility.Collapsed;
@@ -103,13 +114,15 @@ internal sealed class DictationOverlay : IDisposable
         workArea = OverlayWindow.ForegroundWorkArea();
         double height = 16 + (this.showWave ? 38 : 0) + (showText ? 32 : 0) + (this.showWave && showText ? 6 : 0);
         panel.ShowOn(workArea, top, showText ? 476 : 172, height);
-        if (this.showWave) wave.Start();
+        if (this.showWave)
+            wave.Start();
     }
 
     internal void Update(string text, float level)
     {
         panel.Dispatcher.VerifyAccess();
-        if (!recording || processing || disposed) return;
+        if (!recording || processing || disposed)
+            return;
         wave.Level = Math.Clamp(float.IsFinite(level) ? level : 0, 0, 1);
         if (showText)
         {
@@ -121,7 +134,8 @@ internal sealed class DictationOverlay : IDisposable
                 compact = "… " + compact[(from >= 0 && from < compact.Length - 1 ? from + 1 : compact.Length - 76)..];
             }
             var displayed = string.IsNullOrWhiteSpace(compact) ? "Говорите…" : compact;
-            if (transcript.Text != displayed) transcript.Text = displayed;
+            if (transcript.Text != displayed)
+                transcript.Text = displayed;
         }
     }
 
@@ -129,13 +143,15 @@ internal sealed class DictationOverlay : IDisposable
     {
         panel.Dispatcher.VerifyAccess();
         if (!recording || !panel.IsVisible || disposed || string.IsNullOrWhiteSpace(word)
-            || !double.IsFinite(destinationPixels.X) || !double.IsFinite(destinationPixels.Y)) return;
+            || !double.IsFinite(destinationPixels.X) || !double.IsFinite(destinationPixels.Y))
+            return;
         // The caret can be on another display than the starting window. Use
         // the verified destination, never a guessed location.
         if (!workArea.Contains(destinationPixels))
         {
             var next = OverlayWindow.WorkAreaAt(destinationPixels);
-            if (!next.Contains(destinationPixels)) return;
+            if (!next.Contains(destinationPixels))
+                return;
             workArea = next;
             double height = 16 + (showWave ? 38 : 0) + (showText ? 32 : 0) + (showWave && showText ? 6 : 0);
             panel.ShowOn(workArea, topEdge, showText ? 476 : 172, height);
@@ -153,19 +169,26 @@ internal sealed class DictationOverlay : IDisposable
     internal void Processing()
     {
         panel.Dispatcher.VerifyAccess();
-        if(disposed||!recording)return;
-        processing=true;wave.Stop();wave.Level=0;transcript.Text="Обработка…";
-        transcriptBox.Visibility=Visibility.Visible;
+        if (disposed || !recording)
+            return;
+        processing = true;
+        wave.Stop();
+        wave.Level = 0;
+        transcript.Text = "Обработка…";
+        transcriptBox.Visibility = Visibility.Visible;
     }
 
     internal void End(string? message = null, TimeSpan? hold = null)
     {
         panel.Dispatcher.VerifyAccess();
-        if (disposed) return;
-        recording = false; processing=false;
+        if (disposed)
+            return;
+        recording = false;
+        processing = false;
         wave.Stop();
         hideTimer.Stop();
-        if (string.IsNullOrWhiteSpace(message) || !panel.IsVisible) panel.Hide();
+        if (string.IsNullOrWhiteSpace(message) || !panel.IsVisible)
+            panel.Hide();
         else
         {
             transcript.Text = message;
@@ -181,7 +204,8 @@ internal sealed class DictationOverlay : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
+        if (disposed)
+            return;
         disposed = true;
         hideTimer.Stop();
         wave.Stop();
@@ -204,7 +228,11 @@ internal sealed class WaveVisual : FrameworkElement
     internal float Level
     {
         get => level;
-        set { level = Math.Clamp(float.IsFinite(value) ? value : 0, 0, 1); lastMeter = System.Diagnostics.Stopwatch.GetTimestamp(); }
+        set
+        {
+            level = Math.Clamp(float.IsFinite(value) ? value : 0, 0, 1);
+            lastMeter = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
     }
 
     internal WaveVisual()
@@ -225,10 +253,12 @@ internal sealed class WaveVisual : FrameworkElement
     internal void Start()
     {
         clock.Restart();
-        if (PresentationSource.FromVisual(this) == null) timer.Start();
+        if (PresentationSource.FromVisual(this) == null)
+            timer.Start();
         else if (!rendering)
         {
-            rendering = true; lastRenderTime = TimeSpan.MinValue;
+            rendering = true;
+            lastRenderTime = TimeSpan.MinValue;
             CompositionTarget.Rendering += OnRendering;
         }
     }
@@ -236,7 +266,11 @@ internal sealed class WaveVisual : FrameworkElement
     internal void Stop()
     {
         timer.Stop();
-        if (rendering) { CompositionTarget.Rendering -= OnRendering; rendering = false; }
+        if (rendering)
+        {
+            CompositionTarget.Rendering -= OnRendering;
+            rendering = false;
+        }
         clock.Stop();
         Reset();
     }
@@ -245,7 +279,8 @@ internal sealed class WaveVisual : FrameworkElement
     {
         if (e is RenderingEventArgs frame)
         {
-            if (frame.RenderingTime == lastRenderTime) return;
+            if (frame.RenderingTime == lastRenderTime)
+                return;
             lastRenderTime = frame.RenderingTime;
         }
         Tick();
@@ -267,11 +302,13 @@ internal sealed class WaveVisual : FrameworkElement
     {
         base.OnRender(dc);
         double width = ActualWidth - 28, height = ActualHeight;
-        if (width <= 0 || height <= 0) return;
+        if (width <= 0 || height <= 0)
+            return;
         dc.DrawGeometry(null, WavePens[0], WavePath(width, height, 1));
         dc.DrawGeometry(null, WavePens[1], WavePath(width, height, 2));
         var primary = WavePath(width, height, 0);
-        for (int i = 2; i < WavePens.Length; i++) dc.DrawGeometry(null, WavePens[i], primary);
+        for (int i = 2; i < WavePens.Length; i++)
+            dc.DrawGeometry(null, WavePens[i], primary);
     }
 
     private static readonly Pen[] WavePens =
@@ -286,7 +323,12 @@ internal sealed class WaveVisual : FrameworkElement
 
     private static Pen WavePen(Color color, double weight)
     {
-        var pen = new Pen(new SolidColorBrush(color), weight) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
+        var pen = new Pen(new SolidColorBrush(color), weight)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round,
+            LineJoin = PenLineJoin.Round
+        };
         pen.Freeze();
         return pen;
     }
@@ -308,7 +350,10 @@ internal sealed class WaveVisual : FrameworkElement
                     _ => peak * (.72 * Math.Sin(u * 4.4 * Math.PI - phase) + .28 * Math.Sin(u * 8.3 * Math.PI + phase * .61))
                 };
                 var p = new Point(14 + width * u, height / 2 - signal);
-                if (i == 0) ctx.BeginFigure(p, false, false); else ctx.LineTo(p, true, false);
+                if (i == 0)
+                    ctx.BeginFigure(p, false, false);
+                else
+                    ctx.LineTo(p, true, false);
             }
         }
         geometry.Freeze();
@@ -341,7 +386,10 @@ internal sealed class OverlayWindow : Window
     internal static bool Composed { get; set; } = Environment.GetEnvironmentVariable("SPARKSAY_OVERLAY") != "layered";
     private readonly bool composed = Composed;
     [StructLayout(LayoutKind.Sequential)]
-    private struct Margins { internal int Left, Right, Top, Bottom; }
+    private struct Margins
+    {
+        internal int Left, Right, Top, Bottom;
+    }
     private delegate IntPtr SubclassProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data);
     private static readonly SubclassProc KeepLayeredProc = KeepLayered;
     [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(IntPtr hwnd, SubclassProc proc, UIntPtr id, UIntPtr data);
@@ -354,18 +402,30 @@ internal sealed class OverlayWindow : Window
     // on windows it does not present itself. This runs ahead of WPF and puts it back.
     private static IntPtr KeepLayered(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr id, UIntPtr data)
     {
-        if (msg == WmNcDestroy) RemoveWindowSubclass(hwnd, KeepLayeredProc, id);
+        if (msg == WmNcDestroy)
+            RemoveWindowSubclass(hwnd, KeepLayeredProc, id);
         var result = DefSubclassProc(hwnd, msg, wParam, lParam);
         if (msg == WmStyleChanging && unchecked((int)wParam.ToInt64()) == GwlExStyle)
             Marshal.WriteInt32(lParam, 4, Marshal.ReadInt32(lParam, 4) | unchecked((int)WsExLayered));
         return result;
     }
     [StructLayout(LayoutKind.Sequential)]
-    private struct NativePoint { internal int X, Y; }
+    private struct NativePoint
+    {
+        internal int X, Y;
+    }
     [StructLayout(LayoutKind.Sequential)]
-    private struct Rect { internal int Left, Top, Right, Bottom; }
+    private struct Rect
+    {
+        internal int Left, Top, Right, Bottom;
+    }
     [StructLayout(LayoutKind.Sequential)]
-    private struct MonitorInfo { internal int Size; internal Rect Monitor, Work; internal uint Flags; }
+    private struct MonitorInfo
+    {
+        internal int Size;
+        internal Rect Monitor, Work;
+        internal uint Flags;
+    }
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
@@ -400,33 +460,52 @@ internal sealed class OverlayWindow : Window
                 SetWindowLongPtr(hwnd, GwlStyle, new IntPtr((plain & ~WsFrameBits) | WsPopup));
             }
             long style = GetWindowLongPtr(hwnd, GwlExStyle).ToInt64();
-            SetWindowLongPtr(hwnd, GwlExStyle, new IntPtr(style | WsExNoActivate | (interactive ? 0 : WsExTransparent) | WsExToolWindow | (composed ? WsExLayered : 0)));
+            SetWindowLongPtr(hwnd,
+                GwlExStyle,
+                new IntPtr(style | WsExNoActivate | (interactive ? 0 : WsExTransparent) | WsExToolWindow | (composed ? WsExLayered : 0)));
             if (composed)
             {
                 SetLayeredWindowAttributes(hwnd, 0, 255, 2);
-                if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } surface) surface.BackgroundColor = Colors.Transparent;
+                if (HwndSource.FromHwnd(hwnd)?.CompositionTarget is { } surface)
+                    surface.BackgroundColor = Colors.Transparent;
                 var whole = new Margins { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 DwmExtendFrameIntoClientArea(hwnd, ref whole);
                 // Windows 11 extras: square corners, no border, no non-client rendering.
-                int value = 1; DwmSetWindowAttribute(hwnd, 33, ref value, sizeof(int));
-                value = unchecked((int)0xFFFFFFFE); DwmSetWindowAttribute(hwnd, 34, ref value, sizeof(int));
-                value = 1; DwmSetWindowAttribute(hwnd, 2, ref value, sizeof(int));
+                int value = 1;
+                DwmSetWindowAttribute(hwnd, 33, ref value, sizeof(int));
+                value = unchecked((int)0xFFFFFFFE);
+                DwmSetWindowAttribute(hwnd, 34, ref value, sizeof(int));
+                value = 1;
+                DwmSetWindowAttribute(hwnd, 2, ref value, sizeof(int));
                 SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0, NoMove | NoSize | NoZOrder | NoActivate | FrameChanged);
             }
-            if (HwndSource.FromHwnd(hwnd) is HwndSource source) source.AddHook(interactive ? NoActivateProc : WndProc);
+            if (HwndSource.FromHwnd(hwnd) is HwndSource source)
+                source.AddHook(interactive ? NoActivateProc : WndProc);
         };
     }
 
     private static IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
-        if (msg == 0x0084) { handled = true; return new IntPtr(-1); } // HTTRANSPARENT
-        if (msg == 0x0021) { handled = true; return new IntPtr(3); } // MA_NOACTIVATE
+        if (msg == 0x0084)
+        {
+            handled = true;
+            return new IntPtr(-1);
+        } // HTTRANSPARENT
+        if (msg == 0x0021)
+        {
+            handled = true;
+            return new IntPtr(3);
+        } // MA_NOACTIVATE
         return IntPtr.Zero;
     }
 
     private static IntPtr NoActivateProc(IntPtr hwnd, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
-        if (msg == 0x0021) { handled = true; return new IntPtr(3); } // MA_NOACTIVATE
+        if (msg == 0x0021)
+        {
+            handled = true;
+            return new IntPtr(3);
+        } // MA_NOACTIVATE
         return IntPtr.Zero;
     }
 
@@ -436,7 +515,12 @@ internal sealed class OverlayWindow : Window
     }
 
     internal static ScreenRect WorkAreaAt(Point pixels) =>
-        ReadWorkArea(MonitorFromPoint(new NativePoint { X = (int)Math.Clamp(pixels.X, int.MinValue, int.MaxValue), Y = (int)Math.Clamp(pixels.Y, int.MinValue, int.MaxValue) }, MonitorDefaultToNearest));
+        ReadWorkArea(MonitorFromPoint(new NativePoint
+        {
+            X = (int)Math.Clamp(pixels.X, int.MinValue, int.MaxValue),
+            Y = (int)Math.Clamp(pixels.Y, int.MinValue, int.MaxValue)
+        },
+            MonitorDefaultToNearest));
 
     private static ScreenRect ReadWorkArea(IntPtr monitor)
     {
@@ -451,13 +535,15 @@ internal sealed class OverlayWindow : Window
         IntPtr hwnd = new WindowInteropHelper(this).EnsureHandle();
         // If changing monitors, move the hidden HWND to a tiny rectangle
         // wholly on the new display so its per-monitor DPI can update.
-        if (positionedArea != work && IsVisible) Hide();
+        if (positionedArea != work && IsVisible)
+            Hide();
         if (!IsVisible)
             SetWindowPos(hwnd, IntPtr.Zero, work.Left + work.Width / 2, work.Top + work.Height / 2, 1, 1, NoActivate | NoZOrder);
         positionedArea = work;
         var dpi = Math.Max(96u, GetDpiForWindow(hwnd)) / 96.0;
         var placement = CalculatePlacement(work, top, width, height, dpi);
-        Width = placement.Width / dpi; Height = placement.Height / dpi;
+        Width = placement.Width / dpi;
+        Height = placement.Height / dpi;
         if (!IsVisible)
         {
             SetWindowPos(hwnd, IntPtr.Zero, placement.Left, placement.Top, placement.Width, placement.Height, NoActivate | NoZOrder);

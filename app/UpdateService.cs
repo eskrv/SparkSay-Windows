@@ -25,10 +25,12 @@ internal sealed class UpdateService
         this.installed = installed;
         this.allowedHosts = new(allowedHosts, StringComparer.OrdinalIgnoreCase);
         ValidateUri(feed);
-        if (feed.Query.Length != 0) throw new InvalidDataException("Feed URL must not contain a query.");
+        if (feed.Query.Length != 0)
+            throw new InvalidDataException("Feed URL must not contain a query.");
         using var key = ECDsa.Create();
         key.ImportSubjectPublicKeyInfo(this.publicKey, out int consumed);
-        if (consumed != this.publicKey.Length || key.KeySize != 256) throw new CryptographicException("Expected a P-256 public key.");
+        if (consumed != this.publicKey.Length || key.KeySize != 256)
+            throw new CryptographicException("Expected a P-256 public key.");
     }
 
     private void ValidateUri(Uri uri)
@@ -40,7 +42,8 @@ internal sealed class UpdateService
 
     internal UpdateManifest? VerifyManifest(ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> signature, DateTimeOffset now)
     {
-        if (manifest.Length is 0 or > MaxManifestBytes || signature.Length != 64) throw new InvalidDataException("Invalid update metadata size.");
+        if (manifest.Length is 0 or > MaxManifestBytes || signature.Length != 64)
+            throw new InvalidDataException("Invalid update metadata size.");
         using var key = ECDsa.Create();
         key.ImportSubjectPublicKeyInfo(publicKey, out _);
         if (!key.VerifyData(manifest, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
@@ -68,7 +71,9 @@ internal sealed class UpdateService
     // Reverify metadata immediately before download. The output is a verified, unopened file.
     internal async Task<string> DownloadAsync(CheckedUpdate candidate, string directory, CancellationToken cancellation)
     {
-        var update = VerifyManifest(candidate.ManifestBytes, candidate.Signature, DateTimeOffset.UtcNow) ?? throw new InvalidDataException("No newer version.");
+        var update = VerifyManifest(candidate.ManifestBytes,
+            candidate.Signature,
+            DateTimeOffset.UtcNow) ?? throw new InvalidDataException("No newer version.");
         var url = new Uri(update.PackageUrl);
         Directory.CreateDirectory(directory);
         var path = Path.Combine(directory, "SparkSay-" + update.Version + "-" + Guid.NewGuid().ToString("N") + ".zip");
@@ -86,7 +91,11 @@ internal sealed class UpdateService
             File.Move(temporary, path);
             return path;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            if (File.Exists(temporary))
+                File.Delete(temporary);
+        }
     }
 
     internal static async Task VerifyAndCopyAsync(Stream input, Stream output, UpdateManifest update, CancellationToken cancellation)
@@ -98,15 +107,24 @@ internal sealed class UpdateService
         while ((count = await input.ReadAsync(buffer, cancellation)) != 0)
         {
             total += count;
-            if (total > update.PackageSize) throw new InvalidDataException("Package too large.");
+            if (total > update.PackageSize)
+                throw new InvalidDataException("Package too large.");
             hash.AppendData(buffer, 0, count);
             await output.WriteAsync(buffer.AsMemory(0, count), cancellation);
         }
-        if (total != update.PackageSize || !CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(update.Sha256)))
+        if (total != update.PackageSize
+            || !CryptographicOperations.FixedTimeEquals(hash.GetHashAndReset(), Convert.FromHexString(update.Sha256)))
             throw new CryptographicException("Package integrity check failed.");
     }
 
-    private static HttpClient NewClient() => new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromMinutes(5) };
+    private static HttpClient NewClient() => new(new HttpClientHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false
+    })
+    {
+        Timeout = TimeSpan.FromMinutes(5)
+    };
 
     private async Task<byte[]> ReadBoundedAsync(HttpClient client, Uri uri, int limit, CancellationToken cancellation)
     {
@@ -119,7 +137,8 @@ internal sealed class UpdateService
         int count;
         while ((count = await input.ReadAsync(buffer, cancellation)) != 0)
         {
-            if (output.Length + count > limit) throw new InvalidDataException("Update metadata too large.");
+            if (output.Length + count > limit)
+                throw new InvalidDataException("Update metadata too large.");
             output.Write(buffer, 0, count);
         }
         return output.ToArray();
@@ -131,7 +150,8 @@ internal sealed class UpdateService
         {
             ValidateUri(uri);
             var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation);
-            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) return response;
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
+                return response;
             using (response)
             {
                 var location = response.Headers.Location ?? throw new InvalidDataException("Missing redirect location.");

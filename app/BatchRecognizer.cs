@@ -30,19 +30,33 @@ internal sealed class BatchRecognizer : IDisposable
     {
         lock (CacheGate)
         {
-            if (cached == null) return;
+            if (cached == null)
+                return;
             long remaining = expires - Environment.TickCount64;
-            if (remaining > 0) { CacheTimer!.Change((int)remaining, Timeout.Infinite); return; }
-            Release(cached); cached = null;
+            if (remaining > 0)
+            {
+                CacheTimer!.Change((int)remaining, Timeout.Infinite);
+                return;
+            }
+            Release(cached);
+            cached = null;
         }
     }, null, Timeout.Infinite, Timeout.Infinite);
-    private static void Release(Engine engine) { engine.Whisper?.Dispose(); engine.Sherpa?.Dispose(); }
+    private static void Release(Engine engine)
+    {
+        engine.Whisper?.Dispose();
+        engine.Sherpa?.Dispose();
+    }
     internal static void ClearCache()
     {
         lock (CacheGate)
         {
             CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
-            if (cached != null) { Release(cached); cached = null; }
+            if (cached != null)
+            {
+                Release(cached);
+                cached = null;
+            }
         }
     }
     // Decoding starts only after the recording ends; allow time in proportion to its length.
@@ -58,53 +72,90 @@ internal sealed class BatchRecognizer : IDisposable
             if (cached != null)
             {
                 CacheTimer.Change(Timeout.Infinite, Timeout.Infinite);
-                if (string.Equals(cached.Directory, directory, StringComparison.OrdinalIgnoreCase)) { whisper = cached.Whisper; sherpa = cached.Sherpa; }
-                else Release(cached);
+                if (string.Equals(cached.Directory, directory, StringComparison.OrdinalIgnoreCase))
+                {
+                    whisper = cached.Whisper;
+                    sherpa = cached.Sherpa;
+                }
+                else
+                    Release(cached);
                 cached = null;
             }
         }
-        if (whisper != null || sherpa != null) return;
+        if (whisper != null || sherpa != null)
+            return;
         var threads = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
         try
         {
             if (model.Engine == BatchEngine.Whisper)
             {
-                var opts = WhisperFactoryOptions.Default; opts.UseGpu = false;
+                var opts = WhisperFactoryOptions.Default;
+                opts.UseGpu = false;
                 whisper = WhisperFactory.FromPath(Path.Combine(directory, model.Artifacts[0].FileName), opts);
             }
             else
             {
                 var config = new OfflineRecognizerConfig();
-                config.FeatConfig.SampleRate = SampleRate; config.FeatConfig.FeatureDim = model.Engine == BatchEngine.GigaAM ? 64 : 80;
-                config.ModelConfig.Tokens = Path.Combine(directory, "tokens.txt"); config.ModelConfig.Provider = "cpu"; config.ModelConfig.NumThreads = threads; config.ModelConfig.Debug = 0;
+                config.FeatConfig.SampleRate = SampleRate;
+                config.FeatConfig.FeatureDim = model.Engine == BatchEngine.GigaAM ? 64 : 80;
+                config.ModelConfig.Tokens = Path.Combine(directory, "tokens.txt");
+                config.ModelConfig.Provider = "cpu";
+                config.ModelConfig.NumThreads = threads;
+                config.ModelConfig.Debug = 0;
                 config.DecodingMethod = "greedy_search";
-                if (model.Engine == BatchEngine.GigaAM) config.ModelConfig.NeMoCtc.Model = Path.Combine(directory, "model.int8.onnx");
+                if (model.Engine == BatchEngine.GigaAM)
+                    config.ModelConfig.NeMoCtc.Model = Path.Combine(directory, "model.int8.onnx");
                 else
                 {
                     config.ModelConfig.Transducer.Encoder = Path.Combine(directory, "encoder.int8.onnx");
                     config.ModelConfig.Transducer.Decoder = Path.Combine(directory, "decoder.int8.onnx");
-                    config.ModelConfig.Transducer.Joiner = Path.Combine(directory, "joiner.int8.onnx"); config.ModelConfig.ModelType = "nemo_transducer";
+                    config.ModelConfig.Transducer.Joiner = Path.Combine(directory, "joiner.int8.onnx");
+                    config.ModelConfig.ModelType = "nemo_transducer";
                 }
                 sherpa = new OfflineRecognizer(config);
             }
         }
-        catch { Dispose(); throw; }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
     internal void Push(float[] samples)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (finished) throw new InvalidOperationException("Запись уже завершена");
-        if (samples.Length > MaximumSamples - count) throw new InvalidOperationException("Достигнут предел записи: 15 минут.");
-        if (samples.Any(x => !float.IsFinite(x))) throw new InvalidDataException("Некорректные аудиоданные");
-        if (samples.Length > 0) { buffers.Add((float[])samples.Clone()); count += samples.Length; }
+        if (finished)
+            throw new InvalidOperationException("Запись уже завершена");
+        if (samples.Length > MaximumSamples - count)
+            throw new InvalidOperationException("Достигнут предел записи: 15 минут.");
+        if (samples.Any(x => !float.IsFinite(x)))
+            throw new InvalidDataException("Некорректные аудиоданные");
+        if (samples.Length > 0)
+        {
+            buffers.Add((float[])samples.Clone());
+            count += samples.Length;
+        }
     }
     internal async Task<string> FinishAsync(CancellationToken token = default)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
-        if (finished) throw new InvalidOperationException("Запись уже завершена"); finished = true;
+        if (finished)
+            throw new InvalidOperationException("Запись уже завершена");
+        finished = true;
         token.ThrowIfCancellationRequested();
-        if (count < MinimumSamples) { reusable = true; return ""; }
-        var audio = new float[count]; int pos = 0; foreach (var b in buffers) { Array.Copy(b, 0, audio, pos, b.Length); pos += b.Length; Array.Clear(b); }
+        if (count < MinimumSamples)
+        {
+            reusable = true;
+            return "";
+        }
+        var audio = new float[count];
+        int pos = 0;
+        foreach (var b in buffers)
+        {
+            Array.Copy(b, 0, audio, pos, b.Length);
+            pos += b.Length;
+            Array.Clear(b);
+        }
         buffers.Clear();
         try
         {
@@ -112,8 +163,10 @@ internal sealed class BatchRecognizer : IDisposable
             int max = (model.Engine == BatchEngine.Parakeet ? 20 : 30) * SampleRate;
             for (int offset = 0; offset < audio.Length;)
             {
-                token.ThrowIfCancellationRequested(); int length = SegmentLength(audio, offset, max);
-                if (length < MinimumSamples) break;
+                token.ThrowIfCancellationRequested();
+                int length = SegmentLength(audio, offset, max);
+                if (length < MinimumSamples)
+                    break;
                 if (HasSignal(audio.AsSpan(offset, length)))
                 {
                     var samples = audio.AsSpan(offset, length).ToArray();
@@ -121,54 +174,95 @@ internal sealed class BatchRecognizer : IDisposable
                     {
                         if (whisper != null)
                         {
-                            var builder = whisper.CreateBuilder().WithThreads(Math.Clamp(Environment.ProcessorCount / 2, 2, 4)).WithNoContext();
-                            if (string.IsNullOrWhiteSpace(language) || language == "auto") builder.WithLanguageDetection(); else builder.WithLanguage(language);
+                            var builder = whisper.CreateBuilder().WithThreads(Math.Clamp(Environment.ProcessorCount / 2,
+                                2,
+                                4)).WithNoContext();
+                            if (string.IsNullOrWhiteSpace(language) || language == "auto")
+                                builder.WithLanguageDetection();
+                            else
+                                builder.WithLanguage(language);
                             await using var processor = builder.Build();
                             await foreach (var segment in processor.ProcessAsync(samples, token).ConfigureAwait(false))
                             {
-                                if (!string.IsNullOrWhiteSpace(segment.Text)) parts.Add(segment.Text.Trim());
+                                if (!string.IsNullOrWhiteSpace(segment.Text))
+                                    parts.Add(segment.Text.Trim());
                             }
                         }
                         else if (sherpa != null)
                         {
-                            using var stream = sherpa.CreateStream(); stream.AcceptWaveform(SampleRate, samples); sherpa.Decode(stream);
-                            token.ThrowIfCancellationRequested(); var text = stream.Result.Text;
-                            if (!string.IsNullOrWhiteSpace(text)) parts.Add(text.Trim());
+                            using var stream = sherpa.CreateStream();
+                            stream.AcceptWaveform(SampleRate, samples);
+                            sherpa.Decode(stream);
+                            token.ThrowIfCancellationRequested();
+                            var text = stream.Result.Text;
+                            if (!string.IsNullOrWhiteSpace(text))
+                                parts.Add(text.Trim());
                         }
-                        else throw new InvalidOperationException("Движок модели недоступен");
+                        else
+                            throw new InvalidOperationException("Движок модели недоступен");
                     }
-                    finally { Array.Clear(samples); }
+                    finally
+                    {
+                        Array.Clear(samples);
+                    }
                 }
                 offset += length;
             }
-            token.ThrowIfCancellationRequested(); reusable = true; return string.Join(" ", parts);
+            token.ThrowIfCancellationRequested();
+            reusable = true;
+            return string.Join(" ", parts);
         }
-        finally { Array.Clear(audio); }
+        finally
+        {
+            Array.Clear(audio);
+        }
     }
     internal static bool HasSignal(ReadOnlySpan<float> samples)
     {
-        foreach (var value in samples) if (Math.Abs(value) > .00005f) return true;
+        foreach (var value in samples)
+            if (Math.Abs(value) > .00005f)
+                return true;
         return false;
     }
     internal static int SegmentLength(float[] samples, int offset, int max)
     {
-        var remaining = samples.Length - offset; if (remaining <= max) return remaining;
+        var remaining = samples.Length - offset;
+        if (remaining <= max)
+            return remaining;
         const int search = 5 * SampleRate, window = 320;
-        int chosen = max; double lowest = double.PositiveInfinity;
+        int chosen = max;
+        double lowest = double.PositiveInfinity;
         for (int start = Math.Max(0, max - search); start + window <= max; start += window)
         {
-            double energy = 0; for (int i = start; i < start + window; i++) { var v = samples[offset + i]; energy += v * v; }
+            double energy = 0;
+            for (int i = start; i < start + window; i++)
+            {
+                var v = samples[offset + i];
+                energy += v * v;
+            }
             energy += .0001 * (max - start) / search;
-            if (energy < lowest) { chosen = start + window / 2; lowest = energy; }
+            if (energy < lowest)
+            {
+                chosen = start + window / 2;
+                lowest = energy;
+            }
         }
         return Math.Clamp(chosen, 1, max);
     }
     public void Dispose()
     {
-        if (disposed) return; disposed = true;
-        foreach (var b in buffers) Array.Clear(b); buffers.Clear(); count = 0;
-        if (whisper == null && sherpa == null) return;
-        var engine = new Engine(directory, whisper, sherpa); whisper = null; sherpa = null;
+        if (disposed)
+            return;
+        disposed = true;
+        foreach (var b in buffers)
+            Array.Clear(b);
+        buffers.Clear();
+        count = 0;
+        if (whisper == null && sherpa == null)
+            return;
+        var engine = new Engine(directory, whisper, sherpa);
+        whisper = null;
+        sherpa = null;
         lock (CacheGate)
         {
             if (reusable && cached == null)
@@ -177,7 +271,8 @@ internal sealed class BatchRecognizer : IDisposable
                 expires = Environment.TickCount64 + IdleMilliseconds;
                 CacheTimer.Change(IdleMilliseconds, Timeout.Infinite);
             }
-            else Release(engine);
+            else
+                Release(engine);
         }
     }
 }

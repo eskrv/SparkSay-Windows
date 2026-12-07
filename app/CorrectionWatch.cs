@@ -14,30 +14,44 @@ internal sealed class CorrectionWatch
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(600), Lifetime = TimeSpan.FromMinutes(2);
     private readonly CancellationTokenSource stop = new();
-    private CorrectionWatch() { }
+    private CorrectionWatch()
+    {
+    }
 
     internal static CorrectionWatch? Start(DesktopTarget target, Action<List<(string From, string To)>> learned)
     {
-        if (!target.TryGetResult(out var before, out int from, out int to)) return null;
+        if (!target.TryGetResult(out var before, out int from, out int to))
+            return null;
         var watch = new CorrectionWatch();
         var dispatcher = Dispatcher.CurrentDispatcher;
         _ = Task.Run(async () =>
         {
-            string last = before; int away = 0;
+            string last = before;
+            int away = 0;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (!watch.stop.IsCancellationRequested && clock.Elapsed < Lifetime)
             {
-                try { await Task.Delay(Interval, watch.stop.Token); } catch (OperationCanceledException) { break; }
+                try
+                {
+                    await Task.Delay(Interval, watch.stop.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
                 var now = target.ReadText();
                 // Gone, or cleared because the message was sent: judge what was there just before.
-                if (now == null || now.Length < from || now.Trim().Length == 0) break;
+                if (now == null || now.Length < from || now.Trim().Length == 0)
+                    break;
                 last = now;
                 away = DesktopTarget.ForegroundWindow() == target.Window ? 0 : away + 1;
-                if (away >= 2) break;
+                if (away >= 2)
+                    break;
             }
             var found = CorrectionLearner.Find(before, from, to, last);
             DeliveryLog.Write($"learn:checked found={found.Count}");
-            if (found.Count > 0) _ = dispatcher.BeginInvoke(() => learned(found));
+            if (found.Count > 0)
+                _ = dispatcher.BeginInvoke(() => learned(found));
         });
         return watch;
     }
@@ -64,35 +78,75 @@ internal sealed class CorrectionToast
         var muted = new SolidColorBrush(Color.FromRgb(150, 158, 172));
         var accent = new SolidColorBrush(Color.FromRgb(255, 176, 92));
         var caption = new TextBlock { Text = "Добавлено в словарь", Foreground = muted, FontSize = 11.5 };
-        rules.Foreground = light; rules.FontSize = 13.5; rules.FontWeight = FontWeights.SemiBold;
-        rules.TextTrimming = TextTrimming.CharacterEllipsis; rules.Margin = new Thickness(0, 2, 0, 0);
+        rules.Foreground = light;
+        rules.FontSize = 13.5;
+        rules.FontWeight = FontWeights.SemiBold;
+        rules.TextTrimming = TextTrimming.CharacterEllipsis;
+        rules.Margin = new Thickness(0, 2, 0, 0);
         var undoText = new TextBlock { Text = "Отменить", Foreground = accent, FontSize = 12.5, FontWeight = FontWeights.SemiBold };
-        var undoButton = new Border { Child = undoText, Padding = new Thickness(10, 5, 10, 5), CornerRadius = new CornerRadius(8), Cursor = Cursors.Hand, Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)), VerticalAlignment = VerticalAlignment.Center };
+        var undoButton = new Border
+        {
+            Child = undoText,
+            Padding = new Thickness(10, 5, 10, 5),
+            CornerRadius = new CornerRadius(8),
+            Cursor = Cursors.Hand,
+            Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
         undoButton.MouseEnter += (_, _) => undoButton.Background = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
         undoButton.MouseLeave += (_, _) => undoButton.Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255));
-        undoButton.MouseLeftButtonUp += (_, _) => { var action = undo; Hide(); action?.Invoke(); };
+        undoButton.MouseLeftButtonUp += (_, _) =>
+        {
+            var action = undo;
+            Hide();
+            action?.Invoke();
+        };
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(caption); text.Children.Add(rules);
+        text.Children.Add(caption);
+        text.Children.Add(rules);
         var row = new DockPanel { Margin = new Thickness(16, 10, 10, 10) };
-        DockPanel.SetDock(undoButton, Dock.Right); row.Children.Add(undoButton); row.Children.Add(text);
-        var bar = new Rectangle { Height = 2.5, Fill = accent, RenderTransform = progress, RenderTransformOrigin = new Point(0, 0.5), VerticalAlignment = VerticalAlignment.Bottom, Opacity = .85 };
-        var layout = new Grid(); layout.Children.Add(row); layout.Children.Add(bar);
+        DockPanel.SetDock(undoButton, Dock.Right);
+        row.Children.Add(undoButton);
+        row.Children.Add(text);
+        var bar = new Rectangle
+        {
+            Height = 2.5,
+            Fill = accent,
+            RenderTransform = progress,
+            RenderTransformOrigin = new Point(0, 0.5),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Opacity = .85
+        };
+        var layout = new Grid();
+        layout.Children.Add(row);
+        layout.Children.Add(bar);
         var card = new Border
         {
             Background = new SolidColorBrush(Color.FromArgb(240, 28, 28, 30)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(42, 255, 255, 255)),
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(8),
-            Child = layout, ClipToBounds = true,
-            Effect = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.Black, BlurRadius = 10, ShadowDepth = 1, Opacity = .3 }
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Margin = new Thickness(8),
+            Child = layout,
+            ClipToBounds = true,
+            Effect = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                Color = Colors.Black,
+                BlurRadius = 10,
+                ShadowDepth = 1,
+                Opacity = .3
+            }
         };
         // The bar is clipped to the rounded card.
         card.SizeChanged += (_, _) => layout.Clip = new RectangleGeometry(new Rect(0, 0, layout.ActualWidth, layout.ActualHeight), 13, 13);
         window.Content = card;
         timer.Tick += (_, _) =>
         {
-            if (!card.IsMouseOver) left -= timer.Interval;
+            if (!card.IsMouseOver)
+                left -= timer.Interval;
             progress.ScaleX = Math.Clamp(left / Shown, 0, 1);
-            if (left <= TimeSpan.Zero) Hide();
+            if (left <= TimeSpan.Zero)
+                Hide();
         };
     }
 
@@ -100,10 +154,16 @@ internal sealed class CorrectionToast
     {
         this.undo = undo;
         rules.Text = string.Join(",  ", learned.Select(r => r.From + " → " + r.To));
-        left = Shown; progress.ScaleX = 1;
+        left = Shown;
+        progress.ScaleX = 1;
         window.ShowOn(OverlayWindow.ForegroundWorkArea(), top, 380, 78);
         timer.Start();
     }
 
-    internal void Hide() { timer.Stop(); undo = null; window.Hide(); }
+    internal void Hide()
+    {
+        timer.Stop();
+        undo = null;
+        window.Hide();
+    }
 }

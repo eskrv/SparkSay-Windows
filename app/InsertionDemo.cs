@@ -25,12 +25,23 @@ internal sealed class InsertionDemo : FrameworkElement
 
     internal InsertionDemo(bool streaming, Func<(string Effect, double Opacity)> effect)
     {
-        this.streaming = streaming; this.effect = effect;
-        Width = 286; Height = PanelTop + PanelHeight + 4;
+        this.streaming = streaming;
+        this.effect = effect;
+        Width = 286;
+        Height = PanelTop + PanelHeight + 4;
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible) { clock.Restart(); round = -1; CompositionTarget.Rendering += Frame; }
-            else { CompositionTarget.Rendering -= Frame; clock.Stop(); }
+            if (IsVisible)
+            {
+                clock.Restart();
+                round = -1;
+                CompositionTarget.Rendering += Frame;
+            }
+            else
+            {
+                CompositionTarget.Rendering -= Frame;
+                clock.Stop();
+            }
         };
     }
 
@@ -40,7 +51,11 @@ internal sealed class InsertionDemo : FrameworkElement
     internal void Draw(double seconds)
     {
         int now = (int)(seconds / Cycle);
-        if (now != round) { round = now; Plan(); }
+        if (now != round)
+        {
+            round = now;
+            Plan();
+        }
         time = seconds % Cycle;
         InvalidateVisual();
     }
@@ -65,7 +80,9 @@ internal sealed class InsertionDemo : FrameworkElement
     {
         var (name, opacity) = effect();
         for (int i = 0; i < Words.Length; i++)
-            flights[i] = streaming ? WordEffects.Sample.Create(name, InPanel(i), InField(i), Words[i], FlightTime, opacity, .55, 3 + i + round * 5) : null;
+            flights[i] = streaming
+                ? WordEffects.Sample.Create(name, InPanel(i), InField(i), Words[i], FlightTime, opacity, .55, 3 + i + round * 5)
+                : null;
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -86,7 +103,8 @@ internal sealed class InsertionDemo : FrameworkElement
             dc.DrawText(line, new Point(11, (FieldHeight - line.Height) / 2));
             caretX += line.Width + 1;
         }
-        if (t * 2.2 % 2 < 1.3) dc.DrawRectangle(Res("Accent", Brushes.Teal), null, new Rect(caretX, FieldHeight / 2 - 7, 1.2, 14));
+        if (t * 2.2 % 2 < 1.3)
+            dc.DrawRectangle(Res("Accent", Brushes.Teal), null, new Rect(caretX, FieldHeight / 2 - 7, 1.2, 14));
 
         // The dictation panel: the wave and the words heard so far, then processing.
         bool listening = t >= ListenFrom && t < ListenTo, processing = !streaming && t >= ListenTo && t < ProcessTo;
@@ -104,7 +122,11 @@ internal sealed class InsertionDemo : FrameworkElement
                 for (int i = 0; i < 7; i++)
                 {
                     double h = 3 + 10 * Math.Abs(Math.Sin(t * 7.3 + i * .9)) * (.55 + .45 * Math.Sin(t * 2.1 + i));
-                    dc.DrawRoundedRectangle(PanelInk, null, new Rect(panel.X + 14 + i * 4.6, panel.Y + (panel.Height - h) / 2, 2.4, h), 1.2, 1.2);
+                    dc.DrawRoundedRectangle(PanelInk,
+                        null,
+                        new Rect(panel.X + 14 + i * 4.6, panel.Y + (panel.Height - h) / 2, 2.4, h),
+                        1.2,
+                        1.2);
                 }
                 int heard = Enumerable.Range(0, Words.Length).Count(i => t >= Heard(i));
                 if (heard > 0)
@@ -120,7 +142,11 @@ internal sealed class InsertionDemo : FrameworkElement
             flights[i]?.Paint(dc, t - Departs(i));
     }
 
-    private static T Frozen<T>(T f) where T : Freezable { f.Freeze(); return f; }
+    private static T Frozen<T>(T f) where T : Freezable
+    {
+        f.Freeze();
+        return f;
+    }
 
     // The tooltip for the insertion mode: both modes, one under the other.
     internal static object Explanation(Func<(string Effect, double Opacity)> effect)

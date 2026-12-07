@@ -36,7 +36,12 @@ internal sealed class WordEffects : IDisposable
     internal WordEffects()
     {
         window.Content = visual;
-        restTimer.Tick += (_, _) => { restTimer.Stop(); if (flights.Count == 0) Clear(); };
+        restTimer.Tick += (_, _) =>
+        {
+            restTimer.Stop();
+            if (flights.Count == 0)
+                Clear();
+        };
     }
 
     /// <summary>
@@ -45,7 +50,8 @@ internal sealed class WordEffects : IDisposable
     /// </summary>
     internal void Warm()
     {
-        if (disposed || warmed) return;
+        if (disposed || warmed)
+            return;
         warmed = true;
         try
         {
@@ -77,16 +83,21 @@ internal sealed class WordEffects : IDisposable
         double opacity, double size, double dpi = 1)
     {
         if (disposed || !TryEffect(effect, out var kind) || !double.IsFinite(opacity)
-            || opacity <= 0 || !work.Contains(destinationPixels) || !SystemParameters.ClientAreaAnimation) return;
-        if (word.Length > 48) word = word[..48] + "…";
-        if (!double.IsFinite(size)) size = 1;
-        if (!double.IsFinite(dpi) || dpi <= 0) return;
+            || opacity <= 0 || !work.Contains(destinationPixels) || !SystemParameters.ClientAreaAnimation)
+            return;
+        if (word.Length > 48)
+            word = word[..48] + "…";
+        if (!double.IsFinite(size))
+            size = 1;
+        if (!double.IsFinite(dpi) || dpi <= 0)
+            return;
 
         // Keep positions in the monitor's DIP coordinate space, independent of
         // the cropped transparent surface. No full-monitor bitmap per frame.
         Point a = new((originPixels.X - work.Left) / dpi, (originPixels.Y - work.Top) / dpi);
         Point b = new((destinationPixels.X - work.Left) / dpi, (destinationPixels.Y - work.Top) / dpi);
-        if (!double.IsFinite(a.X + a.Y + b.X + b.Y) || (b - a).Length < 3) return;
+        if (!double.IsFinite(a.X + a.Y + b.X + b.Y) || (b - a).Length < 3)
+            return;
         restTimer.Stop();
         if (!window.IsVisible || work != workArea)
         {
@@ -94,7 +105,8 @@ internal sealed class WordEffects : IDisposable
             workArea = work;
             clock.Restart();
         }
-        if (flights.Count >= 48) flights.RemoveAt(0);
+        if (flights.Count >= 48)
+            flights.RemoveAt(0);
         serial = (serial + 1) % 1000000;
         var seed = serial;
         a += new Vector((Noise((uint)seed, 6) - .5) * 24, (Noise((uint)seed, 10) - .5) * 10);
@@ -114,8 +126,15 @@ internal sealed class WordEffects : IDisposable
             Math.Min(work.Right, work.Left + (int)Math.Ceiling(bounds.Right * dpi)),
             Math.Min(work.Bottom, work.Top + (int)Math.Ceiling(bounds.Bottom * dpi)));
         if (stage.Width > 0)
-            next = new ScreenRect(Math.Min(stage.Left, next.Left), Math.Min(stage.Top, next.Top), Math.Max(stage.Right, next.Right), Math.Max(stage.Bottom, next.Bottom));
-        if (next.Width <= 0 || next.Height <= 0) { flights.Remove(flight); return; }
+            next = new ScreenRect(Math.Min(stage.Left, next.Left),
+                Math.Min(stage.Top, next.Top),
+                Math.Max(stage.Right, next.Right),
+                Math.Max(stage.Bottom, next.Bottom));
+        if (next.Width <= 0 || next.Height <= 0)
+        {
+            flights.Remove(flight);
+            return;
+        }
         if (!window.IsVisible || next != stage)
         {
             stage = next;
@@ -151,7 +170,9 @@ internal sealed class WordEffects : IDisposable
         private Sample(Flight flight) => this.flight = flight;
         internal double Duration => flight.Duration;
         internal static Sample? Create(string? effect, Point from, Point to, string word, double duration, double opacity, double size, int seed) =>
-            TryEffect(effect, out var kind) ? new Sample(new Flight(kind, from, to, word, 0, duration, Math.Clamp(opacity, .05, 1), size, seed)) : null;
+            TryEffect(effect, out var kind)
+                ? new Sample(new Flight(kind, from, to, word, 0, duration, Math.Clamp(opacity, .05, 1), size, seed))
+                : null;
         internal void Paint(DrawingContext dc, double age) => Painter.Paint(dc, flight, age);
     }
 
@@ -159,24 +180,50 @@ internal sealed class WordEffects : IDisposable
     {
         switch (name?.Trim().ToLowerInvariant())
         {
-            case "lightning": case "молния": case "молнии": kind = EffectKind.Lightning; return true;
-            case "fire": case "огонь": kind = EffectKind.Fire; return true;
-            case "ice": case "лёд": case "лед": kind = EffectKind.Ice; return true;
-            case "metal": case "liquidmetal": case "liquid metal": case "жидкий металл": kind = EffectKind.Metal; return true;
-            case "stardust": case "star dust": case "звёздная пыль": case "звездная пыль": kind = EffectKind.Stardust; return true;
-            default: kind = default; return false;
+            case "lightning":
+            case "молния":
+            case "молнии":
+                kind = EffectKind.Lightning;
+                return true;
+            case "fire":
+            case "огонь":
+                kind = EffectKind.Fire;
+                return true;
+            case "ice":
+            case "лёд":
+            case "лед":
+                kind = EffectKind.Ice;
+                return true;
+            case "metal":
+            case "liquidmetal":
+            case "liquid metal":
+            case "жидкий металл":
+                kind = EffectKind.Metal;
+                return true;
+            case "stardust":
+            case "star dust":
+            case "звёздная пыль":
+            case "звездная пыль":
+                kind = EffectKind.Stardust;
+                return true;
+            default:
+                kind = default;
+                return false;
         }
     }
 
     private void StartRendering()
     {
-        if (rendering) return;
-        rendering = true; lastRenderTime = TimeSpan.MinValue;
+        if (rendering)
+            return;
+        rendering = true;
+        lastRenderTime = TimeSpan.MinValue;
         CompositionTarget.Rendering += OnRendering;
     }
     private void StopRendering()
     {
-        if (!rendering) return;
+        if (!rendering)
+            return;
         CompositionTarget.Rendering -= OnRendering;
         rendering = false;
     }
@@ -184,7 +231,8 @@ internal sealed class WordEffects : IDisposable
     {
         if (e is RenderingEventArgs frame)
         {
-            if (frame.RenderingTime == lastRenderTime) return;
+            if (frame.RenderingTime == lastRenderTime)
+                return;
             lastRenderTime = frame.RenderingTime;
         }
         Tick();
@@ -207,7 +255,8 @@ internal sealed class WordEffects : IDisposable
 
     public void Dispose()
     {
-        if (disposed) return;
+        if (disposed)
+            return;
         disposed = true;
         restTimer.Stop();
         StopRendering();
@@ -215,7 +264,10 @@ internal sealed class WordEffects : IDisposable
         window.Close();
     }
 
-    private enum EffectKind { Lightning, Fire, Ice, Metal, Stardust }
+    private enum EffectKind
+    {
+        Lightning, Fire, Ice, Metal, Stardust
+    }
 
     /// <summary>One word on its way: where it goes, how it looks, and nothing that changes over time.</summary>
     private sealed class Flight
@@ -242,7 +294,9 @@ internal sealed class WordEffects : IDisposable
         {
             get
             {
-                var r = new Rect(A, B); r.Union(C1); r.Union(C2);
+                var r = new Rect(A, B);
+                r.Union(C1);
+                r.Union(C2);
                 r.Inflate(Math.Max(90, Text.Length * 7 * Math.Sqrt(Size)) + 35 * Size, 55 * Math.Max(1, Size));
                 return r;
             }
@@ -250,8 +304,15 @@ internal sealed class WordEffects : IDisposable
         internal Flight(EffectKind kind, Point a, Point b, string text, double start, double duration,
             double opacity, double size, int seed)
         {
-            Kind = kind; A = a; B = b; Text = text; Start = start; Duration = duration;
-            Opacity = opacity; Size = size; Seed = (uint)seed;
+            Kind = kind;
+            A = a;
+            B = b;
+            Text = text;
+            Start = start;
+            Duration = duration;
+            Opacity = opacity;
+            Size = size;
+            Seed = (uint)seed;
             Variation = Noise(Seed, 5);
             Variant = (seed * 3 + seed / 4) % 4;
             Style = Math.Min(4, (int)(Noise(Seed, 31) * 5));
@@ -262,7 +323,8 @@ internal sealed class WordEffects : IDisposable
             // The trail has a length in pixels, whatever the distance travelled.
             double reach = (kind == EffectKind.Lightning ? 56 + 44 * Variation : 105 + 65 * Variation) * Math.Sqrt(size);
             Tail = Math.Clamp(reach / distance, .10, .42);
-            Vector tangent = delta; tangent.Normalize();
+            Vector tangent = delta;
+            tangent.Normalize();
             Vector n = new(-tangent.Y, tangent.X);
             double side = seed / 5 % 2 == 0 ? 1 : -1;
             double extent = Math.Min(116, distance * .28) * (.66 + Noise(Seed, 2) * .34);
@@ -289,13 +351,22 @@ internal sealed class WordEffects : IDisposable
 
             // Colours drift slowly from word to word: neighbours stay close,
             // a whole sentence wanders through the effect's family of hues.
-            Shade = kind switch { EffectKind.Lightning => Reflected(seed, 50, 3) / 49d, EffectKind.Fire => Reflected(seed, 20, 3) / 19d, _ => Reflected(seed, 64, 3) / 63d };
+            Shade = kind switch
+            {
+                EffectKind.Lightning => Reflected(seed, 50, 3) / 49d,
+                EffectKind.Fire => Reflected(seed, 20, 3) / 19d,
+                _ => Reflected(seed, 64, 3) / 63d
+            };
             double slow = .5 - .5 * Math.Cos(seed * 2 * Math.PI / 37), slower = .5 - .5 * Math.Cos((seed + 9) * 2 * Math.PI / 23);
             switch (kind)
             {
                 case EffectKind.Lightning:
                     // Electric blue to pale blue, wandering toward violet and toward aqua.
-                    Tint = Blend(Blend(Blend(Color.FromRgb(59, 176, 255), Color.FromRgb(214, 242, 255), Shade), Color.FromRgb(166, 138, 255), .45 * slow), Color.FromRgb(96, 236, 226), .32 * slower * (1 - slow));
+                    Tint = Blend(Blend(Blend(Color.FromRgb(59, 176, 255), Color.FromRgb(214, 242, 255), Shade),
+                        Color.FromRgb(166, 138, 255),
+                        .45 * slow),
+                        Color.FromRgb(96, 236, 226),
+                        .32 * slower * (1 - slow));
                     Deep = Blend(Tint, Color.FromRgb(40, 70, 200), .5);
                     Pale = Blend(Tint, Colors.White, .7);
                     break;
@@ -307,19 +378,31 @@ internal sealed class WordEffects : IDisposable
                     break;
                 case EffectKind.Ice:
                     // Glacier blue, wandering toward mint and toward a lavender white.
-                    Tint = Blend(Blend(Blend(Color.FromRgb(97, 201, 255), Color.FromRgb(148, 222, 255), Shade), Color.FromRgb(150, 240, 228), .34 * slow), Color.FromRgb(196, 206, 255), .28 * slower * (1 - slow));
+                    Tint = Blend(Blend(Blend(Color.FromRgb(97, 201, 255), Color.FromRgb(148, 222, 255), Shade),
+                        Color.FromRgb(150, 240, 228),
+                        .34 * slow),
+                        Color.FromRgb(196, 206, 255),
+                        .28 * slower * (1 - slow));
                     Deep = Blend(Color.FromRgb(32, 104, 168), Color.FromRgb(44, 136, 168), slow);
                     Pale = Color.FromRgb(240, 252, 255);
                     break;
                 case EffectKind.Metal:
                     // Silver, wandering toward steel blue and toward champagne.
-                    Tint = Blend(Blend(Blend(Color.FromRgb(182, 192, 204), Color.FromRgb(206, 198, 196), Shade), Color.FromRgb(150, 186, 214), .5 * slow), Color.FromRgb(226, 206, 172), .42 * slower * (1 - slow));
+                    Tint = Blend(Blend(Blend(Color.FromRgb(182, 192, 204), Color.FromRgb(206, 198, 196), Shade),
+                        Color.FromRgb(150, 186, 214),
+                        .5 * slow),
+                        Color.FromRgb(226, 206, 172),
+                        .42 * slower * (1 - slow));
                     Deep = Blend(Tint, Color.FromRgb(24, 32, 44), .74);
                     Pale = Blend(Tint, Colors.White, .8);
                     break;
                 default:
                     // Gold, wandering toward rose gold and toward moonlight.
-                    Tint = Blend(Blend(Blend(Color.FromRgb(246, 176, 52), Color.FromRgb(255, 226, 142), Shade), Color.FromRgb(255, 160, 150), .42 * slow), Color.FromRgb(170, 205, 255), .4 * slower * (1 - slow));
+                    Tint = Blend(Blend(Blend(Color.FromRgb(246, 176, 52), Color.FromRgb(255, 226, 142), Shade),
+                        Color.FromRgb(255, 160, 150),
+                        .42 * slow),
+                        Color.FromRgb(170, 205, 255),
+                        .4 * slower * (1 - slow));
                     Deep = Blend(Tint, Color.FromRgb(132, 84, 20), .55);
                     Pale = Blend(Tint, Colors.White, .78);
                     break;
@@ -350,7 +433,11 @@ internal sealed class WordEffects : IDisposable
             int level = (int)Math.Round(Math.Clamp(alpha, 0, 1) * 8);
             return beadBrushes[level] ??= Frozen(new RadialGradientBrush
             {
-                GradientOrigin = new Point(.36, .30), Center = new Point(.5, .5), RadiusX = .62, RadiusY = .62, Opacity = level / 8d,
+                GradientOrigin = new Point(.36, .30),
+                Center = new Point(.5, .5),
+                RadiusX = .62,
+                RadiusY = .62,
+                Opacity = level / 8d,
                 GradientStops = new GradientStopCollection { new(Pale, 0), new(Tint, .42), new(Deep, .82), new(Tint, 1) }
             });
         }
@@ -397,7 +484,8 @@ internal sealed class WordEffects : IDisposable
                 Paint(dc, flight, Time - flight.Start);
                 dc.Pop();
             }
-            if (layerOf.Count == Flights.Count) return;
+            if (layerOf.Count == Flights.Count)
+                return;
             foreach (var finished in layerOf.Keys.Where(f => !Flights.Contains(f)).ToArray())
             {
                 layers.Remove(layerOf[finished]);
@@ -407,7 +495,8 @@ internal sealed class WordEffects : IDisposable
 
         internal void Paint(DrawingContext dc, Flight f, double age)
         {
-            if (age < 0 || age >= f.Duration + ImpactTime) return;
+            if (age < 0 || age >= f.Duration + ImpactTime)
+                return;
             bool flying = age < f.Duration;
             double raw = Math.Clamp(age / f.Duration, 0, 1);
             double t = f.Progress(raw);
@@ -423,13 +512,22 @@ internal sealed class WordEffects : IDisposable
                 double fade = f.Opacity * appear * (.6 + .4 * Math.Min(1, (1 - raw) * 6)) * Math.Pow(1 - post, 1.3);
                 switch (f.Kind)
                 {
-                    case EffectKind.Fire: RenderFire(dc, f, from, t, age, fade, post); break;
-                    case EffectKind.Ice: RenderIce(dc, f, from, t, age, fade, post); break;
-                    case EffectKind.Metal: RenderMetal(dc, f, from, t, age, fade, post); break;
-                    default: RenderDust(dc, f, from, t, age, fade, post); break;
+                    case EffectKind.Fire:
+                        RenderFire(dc, f, from, t, age, fade, post);
+                        break;
+                    case EffectKind.Ice:
+                        RenderIce(dc, f, from, t, age, fade, post);
+                        break;
+                    case EffectKind.Metal:
+                        RenderMetal(dc, f, from, t, age, fade, post);
+                        break;
+                    default:
+                        RenderDust(dc, f, from, t, age, fade, post);
+                        break;
                 }
             }
-            if (!flying) return;
+            if (!flying)
+                return;
             // Animated perspective: words arrive settled at baseline rather
             // than a rigid flat stamp, especially on steep vertical flights.
             Point head = f.Position(t);
@@ -441,22 +539,46 @@ internal sealed class WordEffects : IDisposable
             double wordAlpha = Math.Min(1, raw * 8 + .02) * Math.Min(1, (1 - raw) * 15);
             if (!special && raw > .08)
             {
-                DrawWord(dc, f, f.Position(Math.Max(0, t - .035)), zoom, bend, pitch, f.Tint, f.Opacity * .17 * Math.Min(1, (1 - raw) * 8 + .10), false);
-                DrawWord(dc, f, f.Position(Math.Max(0, t - .067)), zoom, bend, pitch, f.Tint, f.Opacity * .08 * Math.Min(1, (1 - raw) * 8 + .10), false);
+                DrawWord(dc,
+                    f,
+                    f.Position(Math.Max(0, t - .035)),
+                    zoom,
+                    bend,
+                    pitch,
+                    f.Tint,
+                    f.Opacity * .17 * Math.Min(1, (1 - raw) * 8 + .10),
+                    false);
+                DrawWord(dc,
+                    f,
+                    f.Position(Math.Max(0, t - .067)),
+                    zoom,
+                    bend,
+                    pitch,
+                    f.Tint,
+                    f.Opacity * .08 * Math.Min(1, (1 - raw) * 8 + .10),
+                    false);
             }
             DrawWord(dc, f, head, zoom, bend, pitch, Blend(Colors.White, f.Tint, special ? .05 : .1), wordAlpha, true);
         }
 
         private void DrawWord(DrawingContext dc, Flight f, Point head, double zoom, double bend, double pitch, Color color, double opacity, bool shadow)
         {
-            if (opacity <= 0) return;
+            if (opacity <= 0)
+                return;
             var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
             if (f.Glyph == null || f.GlyphDpi != dpi)
             {
-                var word = new FormattedText(f.Text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, WordTypeface, 17 * Math.Sqrt(f.Size), Brushes.White, dpi);
+                var word = new FormattedText(f.Text,
+                    CultureInfo.CurrentUICulture,
+                    FlowDirection.LeftToRight,
+                    WordTypeface,
+                    17 * Math.Sqrt(f.Size),
+                    Brushes.White,
+                    dpi);
                 f.GlyphSize = new System.Windows.Size(word.Width, word.Height);
                 f.Glyph = word.BuildGeometry(new Point(0, 0));
-                f.Glyph.Freeze(); f.GlyphDpi = dpi;
+                f.Glyph.Freeze();
+                f.GlyphDpi = dpi;
             }
             var origin = new Point(head.X - f.GlyphSize.Width / 2, head.Y - f.GlyphSize.Height / 2);
             dc.PushTransform(Frozen(new ScaleTransform(zoom, zoom * (1 - pitch), head.X, head.Y)));
@@ -469,7 +591,9 @@ internal sealed class WordEffects : IDisposable
                 dc.Pop();
             }
             dc.DrawGeometry(Ink(color, opacity), null, f.Glyph);
-            dc.Pop(); dc.Pop(); dc.Pop();
+            dc.Pop();
+            dc.Pop();
+            dc.Pop();
         }
 
         // ───────────────────────────── Lightning ─────────────────────────────
@@ -480,7 +604,11 @@ internal sealed class WordEffects : IDisposable
         // close strands, 4 forked.
         private static void RenderLightning(DrawingContext dc, Flight f, double from, double to, double age, double fade, double post)
         {
-            if (post > 0) { LightningStrike(dc, f, post); return; }
+            if (post > 0)
+            {
+                LightningStrike(dc, f, post);
+                return;
+            }
             double s = f.Size;
             // Which strike this is, and how far it has dimmed since its flash.
             double beat = age * (f.Style == 2 ? 15 : 19 + 5 * f.Variation) + Noise(f.Seed, 51);
@@ -501,7 +629,8 @@ internal sealed class WordEffects : IDisposable
                 for (int side = -1; side <= 1; side += 2)
                 {
                     var strand = new Point[bolt.Length];
-                    for (int i = 0; i < bolt.Length; i++) strand[i] = bolt[i] + across * (side * 2.7 * s * Math.Sin(Math.PI * i / (bolt.Length - 1d)));
+                    for (int i = 0; i < bolt.Length; i++)
+                        strand[i] = bolt[i] + across * (side * 2.7 * s * Math.Sin(Math.PI * i / (bolt.Length - 1d)));
                     DrawBranch(dc, f, strand, fade * .6);
                 }
             if (f.Style == 4)
@@ -509,17 +638,24 @@ internal sealed class WordEffects : IDisposable
                 // A second tine leaves the bolt halfway and trails wide of the tail.
                 int at = bolt.Length / 2;
                 var (tail, wide, _) = Frame(f, from);
-                var tine = JaggedLine(bolt[at], tail + wide * ((f.Variant % 2 == 0 ? 1 : -1) * (12 + 14 * f.Variation) * s), 3, reach * .7, f.Seed, salt + 600);
+                var tine = JaggedLine(bolt[at],
+                    tail + wide * ((f.Variant % 2 == 0 ? 1 : -1) * (12 + 14 * f.Variation) * s),
+                    3,
+                    reach * .7,
+                    f.Seed,
+                    salt + 600);
                 DrawBranch(dc, f, tine, fade * .85);
             }
             int forks = f.Style == 0 ? 2 : f.Style == 2 ? 5 : 3;
             for (int b = 0; b < forks; b++)
             {
                 int pick = salt + 300 + b * 17;
-                if (Noise(f.Seed, pick) < .2) continue;
+                if (Noise(f.Seed, pick) < .2)
+                    continue;
                 int at = 2 + (int)(Noise(f.Seed, pick + 1) * (bolt.Length - 5));
                 var back = bolt[at - 1] - bolt[at];
-                if (back.LengthSquared < .01) continue;
+                if (back.LengthSquared < .01)
+                    continue;
                 back.Normalize();
                 // A branch leaves backwards and outwards, at 20 to 55 degrees.
                 double turn = (Noise(f.Seed, pick + 2) < .5 ? 1 : -1) * (.35 + .6 * Noise(f.Seed, pick + 3));
@@ -527,16 +663,21 @@ internal sealed class WordEffects : IDisposable
                 double span = (13 + 28 * Noise(f.Seed, pick + 4)) * s * (f.Style == 2 ? 1.25 : 1);
                 var branch = JaggedLine(bolt[at], bolt[at] + dir * span, 3, span * .2, f.Seed, pick + 20);
                 DrawBranch(dc, f, branch, fade * (.5 + .35 * Noise(f.Seed, pick + 5)));
-                if (Noise(f.Seed, pick + 6) < .6) continue;
+                if (Noise(f.Seed, pick + 6) < .6)
+                    continue;
                 // Now and then a twig leaves the branch the other way.
                 int joint = 3 + (int)(Noise(f.Seed, pick + 7) * 3);
-                DrawBranch(dc, f, JaggedLine(branch[joint], branch[joint] + Turn(dir, -turn * .9) * (span * .45), 2, span * .08, f.Seed, pick + 40), fade * .42);
+                DrawBranch(dc,
+                    f,
+                    JaggedLine(branch[joint], branch[joint] + Turn(dir, -turn * .9) * (span * .45), 2, span * .08, f.Seed, pick + 40),
+                    fade * .42);
             }
             // Leaders: short arcs that jump off the head and are gone by the next strike.
             for (int j = 0; j < (f.Style == 2 ? 3 : 2); j++)
             {
                 int pick = salt + 500 + j * 13;
-                if (Noise(f.Seed, pick) < .45) continue;
+                if (Noise(f.Seed, pick) < .45)
+                    continue;
                 var dir = Turn(along, (Noise(f.Seed, pick + 1) - .5) * 4.4);
                 double span = (7 + 9 * Noise(f.Seed, pick + 2)) * s;
                 DrawBranch(dc, f, JaggedLine(head, head + dir * span, 2, span * .2, f.Seed, pick + 5), fade * .6);
@@ -555,7 +696,8 @@ internal sealed class WordEffects : IDisposable
         private static void LightningStrike(DrawingContext dc, Flight f, double post)
         {
             double s = f.Size, fade = f.Opacity * Math.Pow(1 - post, 1.7);
-            if (fade < .01) return;
+            if (fade < .01)
+                return;
             Glow(dc, f.Pale, f.Opacity * Math.Pow(1 - post, 4) * .9, f.B, (20 + 30 * post) * s, (14 + 18 * post) * s);
             Glow(dc, f.Tint, fade * .5, f.B, (26 + 26 * post) * s, (16 + 14 * post) * s);
             double w = Math.Clamp(f.Text.Length * 6, 16, 55) * s * (.4 + post);
@@ -568,7 +710,10 @@ internal sealed class WordEffects : IDisposable
                 double angle = (i + Noise(f.Seed, i + 900)) * 2 * Math.PI / rays;
                 var dir = new Vector(Math.Cos(angle), Math.Sin(angle) * .75);
                 double span = (10 + 20 * Noise(f.Seed, i + 81)) * s * (.35 + .65 * grown);
-                DrawBranch(dc, f, JaggedLine(f.B + dir * (span * .15), f.B + dir * span, 3, span * .16, f.Seed, 2000 + strike * 37 + i * 11), fade);
+                DrawBranch(dc,
+                    f,
+                    JaggedLine(f.B + dir * (span * .15), f.B + dir * span, 3, span * .16, f.Seed, 2000 + strike * 37 + i * 11),
+                    fade);
             }
         }
 
@@ -627,9 +772,11 @@ internal sealed class WordEffects : IDisposable
             Displace(offset, reach, seed, salt);
             var along = b - a;
             var normal = new Vector(-along.Y, along.X);
-            if (normal.LengthSquared > 1e-9) normal.Normalize();
+            if (normal.LengthSquared > 1e-9)
+                normal.Normalize();
             var points = new Point[offset.Length];
-            for (int i = 0; i < points.Length; i++) points[i] = a + along * (i / (points.Length - 1d)) + normal * offset[i];
+            for (int i = 0; i < points.Length; i++)
+                points[i] = a + along * (i / (points.Length - 1d)) + normal * offset[i];
             return points;
         }
 
@@ -651,17 +798,24 @@ internal sealed class WordEffects : IDisposable
                 var tail = f.Position(from);
                 Glow(dc, f.Tint, fade * .36, head, 38 * s, 30 * s);
                 double girth = (9 + 4 * f.Variation) * s;
-                dc.DrawGeometry(Along(tail, head, f.Deep, 0, f.Deep, fade * .80), null, Ribbon(f, from, to, 14, girth, 5 * s, .34, clock, 11));
+                dc.DrawGeometry(Along(tail, head, f.Deep, 0, f.Deep, fade * .80),
+                    null,
+                    Ribbon(f, from, to, 14, girth, 5 * s, .34, clock, 11));
                 double heart = from + (to - from) * .24;
-                dc.DrawGeometry(Along(f.Position(heart), head, f.Tint, 0, f.Tint, fade * .92), null, Ribbon(f, heart, to, 12, girth * .64, 3.4 * s, .28, clock * 1.3, 53));
+                dc.DrawGeometry(Along(f.Position(heart), head, f.Tint, 0, f.Tint, fade * .92),
+                    null,
+                    Ribbon(f, heart, to, 12, girth * .64, 3.4 * s, .28, clock * 1.3, 53));
                 double core = from + (to - from) * .52;
-                dc.DrawGeometry(Along(f.Position(core), head, f.Pale, 0, f.Pale, fade * .96), null, Ribbon(f, core, to, 9, girth * .32, 1.8 * s, .20, clock * 1.6, 97));
+                dc.DrawGeometry(Along(f.Position(core), head, f.Pale, 0, f.Pale, fade * .96),
+                    null,
+                    Ribbon(f, core, to, 9, girth * .32, 1.8 * s, .20, clock * 1.6, 97));
             }
             int wisps = 5 + f.Style;
             for (int i = 0; i < wisps; i++)
             {
                 double life = .20 + .14 * Noise(f.Seed, i + 300);
-                if (!Shed(f, i, age, life, out double k, out double born)) continue;
+                if (!Shed(f, i, age, life, out double k, out double born))
+                    continue;
                 var (p, n, tan) = Frame(f, f.Progress(born / f.Duration) - f.Tail * (.10 + .45 * Noise(f.Seed, i + 320)));
                 double side = (i & 1) == 0 ? 1 : -1;
                 p += n * (side * (3 + 9 * k) * s) - tan * (7 * k * s) + Up * ((9 + 15 * Noise(f.Seed, i + 330)) * k * s);
@@ -673,24 +827,28 @@ internal sealed class WordEffects : IDisposable
             for (int i = 0; i < embers; i++)
             {
                 double life = .34 + .26 * Noise(f.Seed, i + 400);
-                if (!Shed(f, i + 40, age, life, out double k, out double born)) continue;
+                if (!Shed(f, i + 40, age, life, out double k, out double born))
+                    continue;
                 double tau = k * life;
                 var (p, n, tan) = Frame(f, f.Progress(born / f.Duration) - f.Tail * .5 * Noise(f.Seed, i + 410));
-                var velocity = -tan * (18 + 34 * Noise(f.Seed, i + 420)) + n * ((Noise(f.Seed, i + 430) - .5) * 56) + Up * (30 + 46 * Noise(f.Seed, i + 440));
+                var velocity = -tan * (18 + 34 * Noise(f.Seed,
+                    i + 420)) + n * ((Noise(f.Seed, i + 430) - .5) * 56) + Up * (30 + 46 * Noise(f.Seed, i + 440));
                 p += velocity * (tau * s) + Up * (34 * tau * tau * s) + n * (Math.Sin(age * 9 + i) * 1.2 * s);
                 double r = (.75 + .9 * Noise(f.Seed, i + 450)) * s * (1 - .35 * k);
                 double a = f.Opacity * Math.Min(1, k * 8) * Math.Pow(1 - k, 1.1);
                 Glow(dc, Blend(f.Pale, f.Tint, k), a, p, r * 2.6, r * 2.6);
                 dc.DrawEllipse(Ink(f.Pale, a), null, p, r * .55, r * .55);
             }
-            if (post <= 0) return;
+            if (post <= 0)
+                return;
             // The landing: a low flash and a spray of embers.
             double e = 1 - Math.Pow(1 - post, 2), settle = f.Opacity * Math.Pow(1 - post, 1.4);
             Glow(dc, f.Tint, f.Opacity * .55 * Math.Pow(1 - post, 2), f.B, (16 + 26 * e) * s, (8 + 9 * e) * s);
             for (int i = 0; i < 9; i++)
             {
                 double angle = -Math.PI * (.12 + .76 * Noise(f.Seed, i + 600));
-                var p = f.B + new Vector(Math.Cos(angle), Math.Sin(angle)) * ((9 + 22 * Noise(f.Seed, i + 610)) * e * s) + Up * (10 * post * post * s);
+                var p = f.B + new Vector(Math.Cos(angle),
+                    Math.Sin(angle)) * ((9 + 22 * Noise(f.Seed, i + 610)) * e * s) + Up * (10 * post * post * s);
                 Glow(dc, f.Tint, settle * .8, p, 2.6 * s, 2.6 * s);
                 dc.DrawEllipse(Ink(f.Pale, settle), null, p, .7 * s, .7 * s);
             }
@@ -739,11 +897,13 @@ internal sealed class WordEffects : IDisposable
                 for (int i = 0; i < flakes; i++)
                 {
                     double life = .42 + .30 * Noise(f.Seed, i + 800);
-                    if (!Shed(f, i + 80, age, life, out double k, out double born)) continue;
+                    if (!Shed(f, i + 80, age, life, out double k, out double born))
+                        continue;
                     double tau = k * life;
                     var (p, n, tan) = Frame(f, f.Progress(born / f.Duration) - f.Tail * .35 * Noise(f.Seed, i + 810));
                     double side = (i & 1) == 0 ? 1 : -1;
-                    p += n * (side * (5 + 16 * Noise(f.Seed, i + 820)) * (.3 + .7 * k) * s) - tan * (8 * k * s) + new Vector(0, 26 * tau * tau * s);
+                    p += n * (side * (5 + 16 * Noise(f.Seed, i + 820)) * (.3 + .7 * k) * s) - tan * (8 * k * s) + new Vector(0,
+                        26 * tau * tau * s);
                     double presence = Math.Pow(Math.Sin(Math.PI * k), .6);
                     double r = (2.4 + 2.8 * Noise(f.Seed, i + 830)) * s * presence;
                     Glow(dc, f.Tint, f.Opacity * presence * .42, p, r * 1.8, r * 1.8);
@@ -755,14 +915,16 @@ internal sealed class WordEffects : IDisposable
             for (int i = 0; i < 9; i++)
             {
                 double life = .18 + .20 * Noise(f.Seed, i + 860);
-                if (!Shed(f, i + 100, age, life, out double k, out double born)) continue;
+                if (!Shed(f, i + 100, age, life, out double k, out double born))
+                    continue;
                 var (p, n, _) = Frame(f, f.Progress(born / f.Duration) - f.Tail * .8 * Noise(f.Seed, i + 870));
                 p += n * ((Noise(f.Seed, i + 880) - .5) * 30 * s);
                 double glint = Math.Sin(Math.PI * k), a = f.Opacity * glint;
                 Glow(dc, f.Pale, a * .9, p, 2.6 * s * glint, 2.6 * s * glint);
                 dc.DrawEllipse(Ink(Colors.White, a), null, p, .6 * s, .6 * s);
             }
-            if (post <= 0) return;
+            if (post <= 0)
+                return;
             // The landing: a six-armed frost star and a few flakes that sink.
             double e = 1 - Math.Pow(1 - post, 3), settle = f.Opacity * Math.Pow(1 - post, 1.25);
             Glow(dc, f.Tint, settle * .40, f.B, (14 + 18 * e) * s, (10 + 10 * e) * s);
@@ -773,12 +935,16 @@ internal sealed class WordEffects : IDisposable
                 for (int k = 0; k < 6; k++)
                 {
                     double angle = turn + k * Math.PI / 3;
-                    AddNeedle(ctx, f.B, new Vector(Math.Cos(angle), Math.Sin(angle)), (9 + 8 * f.Variation + 5 * Noise(f.Seed, k + 910)) * s * e);
+                    AddNeedle(ctx,
+                        f.B,
+                        new Vector(Math.Cos(angle), Math.Sin(angle)),
+                        (9 + 8 * f.Variation + 5 * Noise(f.Seed, k + 910)) * s * e);
                 }
                 for (int i = 0; i < 5; i++)
                 {
                     double angle = 2 * Math.PI * Noise(f.Seed, i + 920);
-                    var p = f.B + new Vector(Math.Cos(angle), Math.Sin(angle)) * ((7 + 12 * Noise(f.Seed, i + 930)) * e * s) + new Vector(0, 20 * post * post * s);
+                    var p = f.B + new Vector(Math.Cos(angle),
+                        Math.Sin(angle)) * ((7 + 12 * Noise(f.Seed, i + 930)) * e * s) + new Vector(0, 20 * post * post * s);
                     AddFlake(ctx, p, (1.8 + 1.6 * Noise(f.Seed, i + 940)) * s, age * 2 + i);
                 }
             }
@@ -791,9 +957,11 @@ internal sealed class WordEffects : IDisposable
         // then light, so that it shows on a dark and on a white background alike.
         private static void AddNeedle(StreamGeometryContext ctx, Point root, Vector dir, double length)
         {
-            if (length < .8) return;
+            if (length < .8)
+                return;
             var across = new Vector(-dir.Y, dir.X);
-            ctx.BeginFigure(root, false, false); ctx.LineTo(root + dir * length, true, false);
+            ctx.BeginFigure(root, false, false);
+            ctx.LineTo(root + dir * length, true, false);
             for (int pair = 0; pair < 2; pair++)
             {
                 var joint = root + dir * (length * (pair == 0 ? .45 : .72));
@@ -807,16 +975,20 @@ internal sealed class WordEffects : IDisposable
         // A six-armed snowflake; the larger ones carry a pair of barbs on each arm.
         private static void AddFlake(StreamGeometryContext ctx, Point c, double r, double turn)
         {
-            if (r < .6) return;
+            if (r < .6)
+                return;
             for (int k = 0; k < 3; k++)
             {
                 double angle = turn + k * Math.PI / 3;
                 var d = new Vector(Math.Cos(angle), Math.Sin(angle));
-                ctx.BeginFigure(c - d * r, false, false); ctx.LineTo(c + d * r, true, false);
-                if (r <= 3.2) continue;
+                ctx.BeginFigure(c - d * r, false, false);
+                ctx.LineTo(c + d * r, true, false);
+                if (r <= 3.2)
+                    continue;
                 for (int sign = -1; sign <= 1; sign += 2)
                 {
-                    var away = d * sign; var perp = new Vector(-away.Y, away.X);
+                    var away = d * sign;
+                    var perp = new Vector(-away.Y, away.X);
                     var joint = c + away * (r * .58);
                     ctx.BeginFigure(joint + (away * .5 + perp * .6) * (r * .34), false, false);
                     ctx.LineTo(joint, true, false);
@@ -837,8 +1009,17 @@ internal sealed class WordEffects : IDisposable
                 // Dark rim, bright band, dark belly, rim light: the look of polished metal.
                 var chrome = new LinearGradientBrush
                 {
-                    MappingMode = BrushMappingMode.Absolute, StartPoint = mid - across * girth, EndPoint = mid + across * girth, Opacity = fade,
-                    GradientStops = new GradientStopCollection { new(f.Deep, 0), new(f.Pale, .20), new(Colors.White, .32), new(f.Tint, .50), new(f.Deep, .72), new(f.Tint, .88), new(f.Pale, 1) }
+                    MappingMode = BrushMappingMode.Absolute,
+                    StartPoint = mid - across * girth,
+                    EndPoint = mid + across * girth,
+                    Opacity = fade,
+                    GradientStops = new GradientStopCollection { new(f.Deep, 0),
+                        new(f.Pale, .20),
+                        new(Colors.White, .32),
+                        new(f.Tint, .50),
+                        new(f.Deep, .72),
+                        new(f.Tint, .88),
+                        new(f.Pale, 1) }
                 };
                 chrome.Freeze();
                 dc.DrawGeometry(chrome, InkPen(f.Deep, fade * .55, .6), Ribbon(f, from, to, 16, girth, 1.6 * s, .10, age * 8, 5));
@@ -849,17 +1030,20 @@ internal sealed class WordEffects : IDisposable
             for (int k = 0; k < beads; k++)
             {
                 double at = from - (9 + 8.5 * k + 5 * Noise(f.Seed, k + 1000)) * s / f.Span;
-                if (at <= 0) continue;
+                if (at <= 0)
+                    continue;
                 var (p, n, _) = Frame(f, at);
                 p += n * (Math.Sin(age * 10 + k * 1.9) * 1.3 * s) + new Vector(0, .35 * k * k * s);
                 Bead(dc, f, p, (2.7 - .34 * k) * s * (.8 + .4 * Noise(f.Seed, k + 1010)), fade * (1 - k / (beads + 1.0)));
             }
-            if (post <= 0) return;
+            if (post <= 0)
+                return;
             // The landing: two flat ripples and a few drops that hop away.
             for (int ring = 0; ring < 2; ring++)
             {
                 double pr = ring == 0 ? post : (post - .28) / .72;
-                if (pr <= 0) continue;
+                if (pr <= 0)
+                    continue;
                 double grown = 1 - Math.Pow(1 - pr, 2), ar = f.Opacity * Math.Pow(1 - pr, 1.5), rx = (6 + 20 * grown) * s;
                 dc.DrawEllipse(null, InkPen(f.Deep, ar * .5, 2.2 * (1 - pr) + .6), f.B, rx, rx * .36);
                 dc.DrawEllipse(null, InkPen(f.Pale, ar, 1.2 * (1 - pr) + .35), f.B, rx, rx * .36);
@@ -875,7 +1059,8 @@ internal sealed class WordEffects : IDisposable
 
         private static void Bead(DrawingContext dc, Flight f, Point p, double r, double alpha)
         {
-            if (r < .4 || alpha <= .03) return;
+            if (r < .4 || alpha <= .03)
+                return;
             dc.DrawEllipse(f.BeadBrush(alpha), InkPen(f.Deep, alpha * .6, .5), p, r, r * .93);
             dc.DrawEllipse(Ink(Colors.White, alpha * .95), null, p + new Vector(-r * .32, -r * .36), r * .27, r * .2);
         }
@@ -890,7 +1075,9 @@ internal sealed class WordEffects : IDisposable
             {
                 var (head, _, _) = Frame(f, to);
                 var tail = f.Position(from);
-                dc.DrawGeometry(Along(tail, head, f.Deep, 0, f.Tint, fade * .46), null, Ribbon(f, from, to, 12, 6.5 * s, 2.2 * s, .16, age * 6, 9));
+                dc.DrawGeometry(Along(tail, head, f.Deep, 0, f.Tint, fade * .46),
+                    null,
+                    Ribbon(f, from, to, 12, 6.5 * s, 2.2 * s, .16, age * 6, 9));
                 dc.DrawGeometry(null, InkPen(f.Pale, fade * .8, 1.0 * s, true), StrokePath(Path(f, from, to, 12, 0)));
                 Glow(dc, f.Pale, fade * .5, head, 9 * s, 9 * s);
             }
@@ -898,10 +1085,13 @@ internal sealed class WordEffects : IDisposable
             for (int i = 0; i < motes; i++)
             {
                 double life = .30 + .36 * Noise(f.Seed, i + 1100);
-                if (!Shed(f, i + 120, age, life, out double k, out double born)) continue;
+                if (!Shed(f, i + 120, age, life, out double k, out double born))
+                    continue;
                 double tau = k * life;
                 var (p, n, tan) = Frame(f, f.Progress(born / f.Duration) - f.Tail * .25 * Noise(f.Seed, i + 1110));
-                p += n * ((Noise(f.Seed, i + 1120) - .5) * 2 * (2.5 + 17 * k) * s) - tan * ((3 + 12 * Noise(f.Seed, i + 1130)) * k * s) + new Vector(0, 40 * tau * tau * s);
+                p += n * ((Noise(f.Seed,
+                    i + 1120) - .5) * 2 * (2.5 + 17 * k) * s) - tan * ((3 + 12 * Noise(f.Seed, i + 1130)) * k * s) + new Vector(0,
+                    40 * tau * tau * s);
                 double twinkle = .55 + .45 * Math.Sin(age * (13 + 9 * Noise(f.Seed, i + 1140)) + i * 1.7);
                 double r = (1.0 + 1.9 * Noise(f.Seed, i + 1150)) * s * (1 - .45 * k);
                 double a = f.Opacity * Math.Min(1, k * 9) * Math.Pow(1 - k, 1.15) * twinkle;
@@ -914,23 +1104,31 @@ internal sealed class WordEffects : IDisposable
             for (int j = 0; j < sparkles; j++)
             {
                 double life = .20 + .12 * Noise(f.Seed, j + 1200);
-                if (!Shed(f, j + 160, age, life, out double k, out double born)) continue;
+                if (!Shed(f, j + 160, age, life, out double k, out double born))
+                    continue;
                 var (p, n, _) = Frame(f, f.Progress(born / f.Duration) - f.Tail * .6 * Noise(f.Seed, j + 1210));
                 double pop = Math.Sin(Math.PI * k);
-                Sparkle(dc, f, p + n * ((Noise(f.Seed, j + 1220) - .5) * 26 * s), (3.4 + 3.4 * Noise(f.Seed, j + 1230)) * s * pop, f.Opacity * pop);
+                Sparkle(dc,
+                    f,
+                    p + n * ((Noise(f.Seed, j + 1220) - .5) * 26 * s),
+                    (3.4 + 3.4 * Noise(f.Seed, j + 1230)) * s * pop,
+                    f.Opacity * pop);
             }
-            if (post <= 0) return;
+            if (post <= 0)
+                return;
             // The landing: a soft burst of motes and a few last sparkles.
             double e = 1 - Math.Pow(1 - post, 2.4), settle = f.Opacity * Math.Pow(1 - post, 1.2);
             Glow(dc, f.Tint, settle * .45, f.B, (12 + 20 * e) * s, (9 + 12 * e) * s);
             for (int i = 0; i < 14; i++)
             {
                 double angle = 2 * Math.PI * (i + Noise(f.Seed, i + 1300)) / 14;
-                var p = f.B + new Vector(Math.Cos(angle), Math.Sin(angle)) * ((8 + 22 * Noise(f.Seed, i + 1310)) * e * s) + new Vector(0, 16 * post * post * s);
+                var p = f.B + new Vector(Math.Cos(angle),
+                    Math.Sin(angle)) * ((8 + 22 * Noise(f.Seed, i + 1310)) * e * s) + new Vector(0, 16 * post * post * s);
                 double a = settle * (.6 + .4 * Math.Sin(age * 16 + i * 2.3));
                 double r = (.8 + 1.4 * Noise(f.Seed, i + 1320)) * s;
                 Glow(dc, Blend(f.Tint, f.Pale, Noise(f.Seed, i + 1330)), a, p, r * 2.4, r * 2.4);
-                if ((i & 1) == 0) dc.DrawEllipse(Ink(f.Pale, a), null, p, r * .5, r * .5);
+                if ((i & 1) == 0)
+                    dc.DrawEllipse(Ink(f.Pale, a), null, p, r * .5, r * .5);
             }
             for (int j = 0; j < 3; j++)
             {
@@ -942,7 +1140,8 @@ internal sealed class WordEffects : IDisposable
 
         private static void Sparkle(DrawingContext dc, Flight f, Point p, double radius, double alpha)
         {
-            if (radius < .6 || alpha <= .03) return;
+            if (radius < .6 || alpha <= .03)
+                return;
             Glow(dc, f.Tint, alpha * .55, p, radius * 1.3, radius * 1.3);
             dc.PushTransform(Frozen(new MatrixTransform(radius, 0, 0, radius, p.X, p.Y)));
             dc.DrawGeometry(Ink(Blend(Colors.White, f.Pale, .25), alpha), InkPen(f.Deep, alpha * .45, .09), Star);
@@ -957,9 +1156,13 @@ internal sealed class WordEffects : IDisposable
                 {
                     double angle = k * Math.PI / 4, radius = (k & 1) == 0 ? 1 : .2;
                     var p = new Point(Math.Cos(angle) * radius, Math.Sin(angle) * radius);
-                    if (k == 0) ctx.BeginFigure(p, true, true); else ctx.LineTo(p, true, false);
+                    if (k == 0)
+                        ctx.BeginFigure(p, true, true);
+                    else
+                        ctx.LineTo(p, true, false);
                 }
-            g.Freeze(); return g;
+            g.Freeze();
+            return g;
         }
 
         // ────────────────────────────── Building blocks ──────────────────────────────
@@ -971,7 +1174,8 @@ internal sealed class WordEffects : IDisposable
         private static bool Shed(Flight f, int index, double age, double life, out double k, out double born)
         {
             double tau = (age + Noise(f.Seed, index * 7 + 500) * life) % life;
-            born = age - tau; k = tau / life;
+            born = age - tau;
+            k = tau / life;
             return born >= 0 && born <= f.Duration;
         }
 
@@ -980,26 +1184,37 @@ internal sealed class WordEffects : IDisposable
         // `sway` moves the tail from side to side, both driven by `clock`.
         private static StreamGeometry Ribbon(Flight f, double from, double to, int samples, double width, double sway, double flicker, double clock, int salt)
         {
-            var left = new Point[samples]; var right = new Point[samples];
+            var left = new Point[samples];
+            var right = new Point[samples];
             for (int i = 0; i < samples; i++)
             {
                 double u = i / (samples - 1d);
                 var (p, n, _) = Frame(f, from + (to - from) * u);
                 double profile = Math.Pow(u, .7);
-                if (u > .82) { double v = (u - .82) / .18; profile *= Math.Sqrt(Math.Max(0, 1 - v * v)); }
+                if (u > .82)
+                {
+                    double v = (u - .82) / .18;
+                    profile *= Math.Sqrt(Math.Max(0, 1 - v * v));
+                }
                 double w = width * profile;
-                if (flicker > 0) w *= 1 + flicker * SmoothNoise(f.Seed, salt + i, clock);
-                if (sway > 0) p += n * (sway * (1 - u) * SmoothNoise(f.Seed, salt + 40 + i / 2, clock * .7));
-                left[i] = p + n * w; right[i] = p - n * w;
+                if (flicker > 0)
+                    w *= 1 + flicker * SmoothNoise(f.Seed, salt + i, clock);
+                if (sway > 0)
+                    p += n * (sway * (1 - u) * SmoothNoise(f.Seed, salt + 40 + i / 2, clock * .7));
+                left[i] = p + n * w;
+                right[i] = p - n * w;
             }
             var g = new StreamGeometry();
             using (var ctx = g.Open())
             {
                 ctx.BeginFigure(left[0], true, true);
-                for (int i = 1; i < samples; i++) ctx.LineTo(left[i], true, true);
-                for (int i = samples - 1; i >= 0; i--) ctx.LineTo(right[i], true, true);
+                for (int i = 1; i < samples; i++)
+                    ctx.LineTo(left[i], true, true);
+                for (int i = samples - 1; i >= 0; i--)
+                    ctx.LineTo(right[i], true, true);
             }
-            g.Freeze(); return g;
+            g.Freeze();
+            return g;
         }
 
         private static List<Point> Path(Flight f, double from, double to, int count, double offset)
@@ -1032,14 +1247,16 @@ internal sealed class WordEffects : IDisposable
             Point p = f.Position(t);
             double u = 1 - t;
             Vector v = 3 * u * u * (f.C1 - f.A) + 6 * u * t * (f.C2 - f.C1) + 3 * t * t * (f.B - f.C2);
-            if (v.LengthSquared < 0.00001) v = new Vector(1, 0);
+            if (v.LengthSquared < 0.00001)
+                v = new Vector(1, 0);
             v.Normalize();
             return (p, new Vector(-v.Y, v.X), v);
         }
 
         private static void Stroke(DrawingContext dc, IReadOnlyList<Point> pts, Color c, double alpha, double weight)
         {
-            if (pts.Count < 2 || alpha <= 0 || weight <= 0) return;
+            if (pts.Count < 2 || alpha <= 0 || weight <= 0)
+                return;
             Stroke(dc, StrokePath(pts), c, alpha, weight);
         }
 
@@ -1049,14 +1266,17 @@ internal sealed class WordEffects : IDisposable
             using (var ctx = g.Open())
             {
                 ctx.BeginFigure(pts[0], false, false);
-                for (int i = 1; i < pts.Count; i++) ctx.LineTo(pts[i], true, false);
+                for (int i = 1; i < pts.Count; i++)
+                    ctx.LineTo(pts[i], true, false);
             }
-            g.Freeze(); return g;
+            g.Freeze();
+            return g;
         }
 
         private static void Stroke(DrawingContext dc, Geometry g, Color c, double alpha, double weight)
         {
-            if (alpha <= 0 || weight <= 0) return;
+            if (alpha <= 0 || weight <= 0)
+                return;
             dc.DrawGeometry(null, InkPen(c, alpha, weight, true), g);
         }
     }
@@ -1071,7 +1291,11 @@ internal sealed class WordEffects : IDisposable
     // Everything handed to a drawing context is frozen: an unfrozen brush, pen or
     // transform is tracked for changes on every frame, which costs time on both the
     // interface thread and the render thread.
-    private static T Frozen<T>(T value) where T : Freezable { value.Freeze(); return value; }
+    private static T Frozen<T>(T value) where T : Freezable
+    {
+        value.Freeze();
+        return value;
+    }
 
     // A pen in a flat colour; `round` gives it round ends and joints. Kept and
     // reused like the brushes: widths are stepped by a sixteenth of a pixel.
@@ -1079,10 +1303,17 @@ internal sealed class WordEffects : IDisposable
     private static Pen InkPen(Color c, double opacity, double weight, bool round = false)
     {
         var key = (Ink(c, opacity), (int)Math.Round(weight * 16), round);
-        if (PenCache.TryGetValue(key, out var pen)) return pen;
-        if (PenCache.Count > 8192) PenCache.Clear();
+        if (PenCache.TryGetValue(key, out var pen))
+            return pen;
+        if (PenCache.Count > 8192)
+            PenCache.Clear();
         pen = new Pen(key.Item1, key.Item2 / 16d);
-        if (round) { pen.LineJoin = PenLineJoin.Round; pen.StartLineCap = PenLineCap.Round; pen.EndLineCap = PenLineCap.Round; }
+        if (round)
+        {
+            pen.LineJoin = PenLineJoin.Round;
+            pen.StartLineCap = PenLineCap.Round;
+            pen.EndLineCap = PenLineCap.Round;
+        }
         return PenCache[key] = Frozen(pen);
     }
 
@@ -1094,10 +1325,13 @@ internal sealed class WordEffects : IDisposable
     private static Brush Ink(Color c, double opacity)
     {
         uint level = (uint)Math.Round(Math.Clamp(opacity, 0, 1) * c.A / 255d * 63);
-        if (level == 0) return Brushes.Transparent;
+        if (level == 0)
+            return Brushes.Transparent;
         uint key = level << 24 | (uint)c.R << 16 | (uint)c.G << 8 | c.B;
-        if (InkCache.TryGetValue(key, out var brush)) return brush;
-        if (InkCache.Count > 8192) InkCache.Clear();
+        if (InkCache.TryGetValue(key, out var brush))
+            return brush;
+        if (InkCache.Count > 8192)
+            InkCache.Clear();
         return InkCache[key] = Frozen(new SolidColorBrush(Color.FromArgb((byte)(level * 255 / 63), c.R, c.G, c.B)));
     }
 
@@ -1108,11 +1342,13 @@ internal sealed class WordEffects : IDisposable
     private static void Glow(DrawingContext dc, Color c, double opacity, Point center, double rx, double ry)
     {
         uint level = (uint)Math.Round(Math.Clamp(opacity, 0, 1) * 23);
-        if (level == 0 || rx <= 0 || ry <= 0) return;
+        if (level == 0 || rx <= 0 || ry <= 0)
+            return;
         uint key = level << 24 | (uint)(c.R >> 3) << 16 | (uint)(c.G >> 3) << 8 | (uint)(c.B >> 3);
         if (!GlowCache.TryGetValue(key, out var dot))
         {
-            if (GlowCache.Count > 3000) GlowCache.Clear();
+            if (GlowCache.Count > 3000)
+                GlowCache.Clear();
             GlowCache[key] = dot = SoftDot(c, level / 23d);
         }
         dc.DrawImage(dot, new Rect(center.X - rx, center.Y - ry, rx * 2, ry * 2));
@@ -1126,11 +1362,15 @@ internal sealed class WordEffects : IDisposable
             for (int x = 0; x < size; x++)
             {
                 double dx = (x + .5) / size * 2 - 1, dy = (y + .5) / size * 2 - 1, d = Math.Sqrt(dx * dx + dy * dy);
-                if (d >= 1) continue;
+                if (d >= 1)
+                    continue;
                 double a = peak * (d < .42 ? 1 - .5 * d / .42 : .5 * (1 - (d - .42) / .58));
                 int i = (y * size + x) * 4;
                 // Premultiplied blue, green, red, alpha.
-                data[i] = (byte)(c.B * a); data[i + 1] = (byte)(c.G * a); data[i + 2] = (byte)(c.R * a); data[i + 3] = (byte)(255 * a);
+                data[i] = (byte)(c.B * a);
+                data[i + 1] = (byte)(c.G * a);
+                data[i + 2] = (byte)(c.R * a);
+                data[i + 3] = (byte)(255 * a);
             }
         var bitmap = BitmapSource.Create(size, size, 96, 96, PixelFormats.Pbgra32, null, data, size * 4);
         bitmap.Freeze();
@@ -1143,8 +1383,12 @@ internal sealed class WordEffects : IDisposable
         static Color With(Color c, double a) => Color.FromArgb((byte)Math.Round(Math.Clamp(a, 0, 1) * 255), c.R, c.G, c.B);
         return Frozen(new LinearGradientBrush
         {
-            MappingMode = BrushMappingMode.Absolute, StartPoint = tail, EndPoint = head,
-            GradientStops = new GradientStopCollection { new(With(from, fromAlpha), 0), new(With(to, toAlpha * .62), .5), new(With(to, toAlpha), 1) }
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = tail,
+            EndPoint = head,
+            GradientStops = new GradientStopCollection { new(With(from, fromAlpha), 0),
+                new(With(to, toAlpha * .62), .5),
+                new(With(to, toAlpha), 1) }
         });
     }
 
@@ -1159,8 +1403,11 @@ internal sealed class WordEffects : IDisposable
     private static double Noise(uint seed, int index)
     {
         uint v = unchecked(seed + (uint)index * 0x9e3779b9u);
-        v ^= v >> 16; v = unchecked(v * 0x7feb352du); v ^= v >> 15;
-        v = unchecked(v * 0x846ca68bu); v ^= v >> 16;
+        v ^= v >> 16;
+        v = unchecked(v * 0x7feb352du);
+        v ^= v >> 15;
+        v = unchecked(v * 0x846ca68bu);
+        v ^= v >> 16;
         return (v & 0xffffff) / 16777215d;
     }
 

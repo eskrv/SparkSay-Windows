@@ -23,22 +23,39 @@ internal sealed class UserSettings
     public string ModelId { get; set; } = "tinyasr";
     public bool KeepHistory { get; set; } = true;
     public string Hotkey { get; set; } = "Ctrl+Shift+Space";
-    public bool PushToTalk { get; set; }
-    public bool InsertAfterDictation { get; set; }
-    public bool OverlayAtTop { get; set; }
-    public bool ShowTranscript { get; set; } = true; public bool ShowWave { get; set; } = true;
+    public bool PushToTalk
+    {
+        get; set;
+    }
+    public bool InsertAfterDictation
+    {
+        get; set;
+    }
+    public bool OverlayAtTop
+    {
+        get; set;
+    }
+    public bool ShowTranscript { get; set; } = true;
+    public bool ShowWave { get; set; } = true;
     public string Effect { get; set; } = "Lightning";
     public double EffectOpacity { get; set; } = 0.8;
     public double EffectScale { get; set; } = 1.0;
-    public bool LaunchAtLogin { get; set; }
+    public bool LaunchAtLogin
+    {
+        get; set;
+    }
     public bool ShowTaskbar { get; set; } = true;
     // Look for a newer version at start. Only the signed version file is fetched; nothing is sent.
     public bool AutoUpdateCheck { get; set; } = true;
     // After a dictation, a word the user retypes in the same field becomes a dictionary rule.
     public bool LearnCorrections { get; set; } = true;
     // After a dictation the panel briefly lists the dictionary replacements it made.
-    public bool ShowReplacements { get; set; }
-    public bool DarkTheme { get; set; } = true; public string Theme { get; set; } = "system";
+    public bool ShowReplacements
+    {
+        get; set;
+    }
+    public bool DarkTheme { get; set; } = true;
+    public string Theme { get; set; } = "system";
     public List<ReplacementRule> Dictionary { get; set; } = new();
 
     internal static UserSettings Load() => Load(FilePath);
@@ -58,11 +75,18 @@ internal sealed class UserSettings
 
     private void Normalize()
     {
-        if (Theme is not ("system" or "light" or "dark")) Theme = "system"; if (Language is not ("" or "ru" or "en" or "uk")) Language = "";
-        if (string.IsNullOrWhiteSpace(ModelId)) ModelId = "tinyasr";
-        if (string.IsNullOrWhiteSpace(Hotkey)) Hotkey = "Ctrl+Shift+Space";
-        if (!SupportedEffects.Contains(Effect, StringComparer.OrdinalIgnoreCase)) Effect = "Lightning";
-        else Effect = SupportedEffects.First(e => string.Equals(e, Effect, StringComparison.OrdinalIgnoreCase));
+        if (Theme is not ("system" or "light" or "dark"))
+            Theme = "system";
+        if (Language is not ("" or "ru" or "en" or "uk"))
+            Language = "";
+        if (string.IsNullOrWhiteSpace(ModelId))
+            ModelId = "tinyasr";
+        if (string.IsNullOrWhiteSpace(Hotkey))
+            Hotkey = "Ctrl+Shift+Space";
+        if (!SupportedEffects.Contains(Effect, StringComparer.OrdinalIgnoreCase))
+            Effect = "Lightning";
+        else
+            Effect = SupportedEffects.First(e => string.Equals(e, Effect, StringComparison.OrdinalIgnoreCase));
         EffectOpacity = double.IsFinite(EffectOpacity) ? Math.Clamp(EffectOpacity, 0, 1) : 0.8;
         EffectScale = double.IsFinite(EffectScale) ? Math.Clamp(EffectScale, 0.25, 2) : 1.0;
         Dictionary = (Dictionary ?? [])
@@ -76,11 +100,14 @@ internal sealed class UserSettings
 
     // Typed text must not carry Tab, Enter or other control keys: in a chat a line break
     // in a replacement would send the message early. Each one becomes a space.
-    private static string Plain(string text) => text.Any(char.IsControl) ? new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray()) : text;
+    private static string Plain(string text) => text.Any(char.IsControl)
+        ? new string(text.Select(c => char.IsControl(c) ? ' ' : c).ToArray())
+        : text;
 
     internal string ApplyDictionary(string text, List<(string From, string To)>? applied = null)
     {
-        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 }) return text;
+        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 })
+            return text;
         // Match complete words/phrases, favor longer rules, substitute once (not recursively).
         var rules = Dictionary
             .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From) && r.To != null)
@@ -88,7 +115,8 @@ internal sealed class UserSettings
             .OrderByDescending(r => r.From.Length)
             .Take(250)
             .ToArray();
-        if (rules.Length == 0) return text;
+        if (rules.Length == 0)
+            return text;
         var bySource = rules.ToDictionary(r => r.From, r => r.To, StringComparer.OrdinalIgnoreCase);
         var alternatives = string.Join("|", rules.Select(r => Regex.Escape(r.From)));
         try
@@ -96,14 +124,19 @@ internal sealed class UserSettings
             return Regex.Replace(text, @"(?<![\p{L}\p{M}\p{N}_])(?:" + alternatives + @")(?![\p{L}\p{M}\p{N}_])",
                 m =>
                 {
-                    if (!bySource.TryGetValue(m.Value, out var replacement)) return m.Value;
+                    if (!bySource.TryGetValue(m.Value, out var replacement))
+                        return m.Value;
                     var plain = Plain(replacement);
-                    if (applied != null && !applied.Any(a => string.Equals(a.From, m.Value, StringComparison.OrdinalIgnoreCase))) applied.Add((m.Value, plain));
+                    if (applied != null && !applied.Any(a => string.Equals(a.From, m.Value, StringComparison.OrdinalIgnoreCase)))
+                        applied.Add((m.Value, plain));
                     return plain;
                 },
                 RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(200));
         }
-        catch (RegexMatchTimeoutException) { return text; }
+        catch (RegexMatchTimeoutException)
+        {
+            return text;
+        }
     }
 
     // While words stream, the last words may still grow into a longer dictionary phrase
@@ -111,7 +144,8 @@ internal sealed class UserSettings
     // shows whether the phrase completes, so typed text does not have to be corrected.
     internal string WithoutPartialRule(string text)
     {
-        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 }) return text;
+        if (string.IsNullOrWhiteSpace(text) || Dictionary is not { Count: > 0 })
+            return text;
         var words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var phrases = Dictionary
             .Where(r => r != null && !string.IsNullOrWhiteSpace(r.From))
@@ -132,18 +166,28 @@ internal sealed class UserSettings
     // running one. A missing entry is not recreated: the user may have removed it.
     internal void RefreshLaunchAtLogin()
     {
-        if (!LaunchAtLogin || UpdateInstall.LaunchPath is not { } executable) return;
+        if (!LaunchAtLogin || UpdateInstall.LaunchPath is not { } executable)
+            return;
         const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
         using var run = Registry.CurrentUser.OpenSubKey(key, writable: true);
-        if (run?.GetValue("SparkSay") is not string registered) return;
+        if (run?.GetValue("SparkSay") is not string registered)
+            return;
         var expected = "\"" + executable + "\" --background";
-        if (string.Equals(registered, expected, StringComparison.OrdinalIgnoreCase)) return;
+        if (string.Equals(registered, expected, StringComparison.OrdinalIgnoreCase))
+            return;
         var target = registered.StartsWith('"') && registered.IndexOf('"', 1) is int end and > 1 ? registered[1..end] : registered;
         var versions = Path.GetFullPath(Path.Combine(ModelFiles.Root, "Versions")) + Path.DirectorySeparatorChar;
         bool stale;
-        try { stale = !File.Exists(target) || Path.GetFullPath(target).StartsWith(versions, StringComparison.OrdinalIgnoreCase); }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { stale = true; }
-        if (stale) run.SetValue("SparkSay", expected, RegistryValueKind.String);
+        try
+        {
+            stale = !File.Exists(target) || Path.GetFullPath(target).StartsWith(versions, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            stale = true;
+        }
+        if (stale)
+            run.SetValue("SparkSay", expected, RegistryValueKind.String);
     }
     // Invoke only after an explicit change in the application's settings.
     internal void SetLaunchAtLogin(bool enabled)
@@ -173,17 +217,29 @@ internal static class LocalJson
         try
         {
             var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaximumFileBytes) return null;
+            if (!info.Exists || info.Length > MaximumFileBytes)
+                return null;
             using var file = info.OpenRead();
             return JsonSerializer.Deserialize<T>(file);
         }
-        catch (IOException) { return null; }
-        catch (UnauthorizedAccessException) { return null; }
+        catch (IOException)
+        {
+            return null;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return null;
+        }
         catch (JsonException)
         {
             // The next save would replace the damaged file with defaults; keep a copy so
             // dictionary rules and other values can still be recovered by hand.
-            try { File.Copy(path, path + ".bad", overwrite: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            try
+            {
+                File.Copy(path, path + ".bad", overwrite: true);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             return null;
         }
     }
@@ -203,7 +259,8 @@ internal static class LocalJson
         }
         finally
         {
-            if (File.Exists(temporary)) File.Delete(temporary);
+            if (File.Exists(temporary))
+                File.Delete(temporary);
         }
     }
 }
