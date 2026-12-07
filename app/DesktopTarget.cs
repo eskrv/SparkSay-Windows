@@ -13,6 +13,9 @@ internal sealed class DesktopTarget
     private string baseline;
     private string expected;
     private int start, end;
+    // Until the first write, the editor reports the caret this many characters before
+    // its real position (see CaretAfterLineBreak).
+    private int reportedSkew;
     private bool hasWritten, writeUncertain;
     private string? pendingText, pendingExpected;
     private bool pendingPlaceholder;
@@ -142,6 +145,39 @@ internal sealed class DesktopTarget
         b = through.GetText(50001).Length;
         return a >= 0 && b >= a && b <= 50000;
     }
+    // Chromium reports a caret on a new empty line (after Shift+Enter) as the position
+    // before that line break, but draws it below the previous character. Returns how many
+    // characters the real position lies past the reported one: the line break, or 0.
+    internal static int CaretAfterLineBreak(string original, int a, int b, Rect? caret, Rect? previous)
+    {
+        if (a != b || a <= 0 || a >= original.Length || caret is not Rect c || previous is not Rect p
+            || c.IsEmpty || p.IsEmpty || p.Height <= 0 || original[a - 1] is '\r' or '\n')
+            return 0;
+        int lineBreak = original[a] == '\n' ? 1 : original.AsSpan(a).StartsWith("\r\n") ? 2 : 0;
+        return lineBreak > 0 && c.Top >= p.Top + p.Height / 2 ? lineBreak : 0;
+    }
+    private static int CaretAfterLineBreak(TextPattern t, string original, int a, int b)
+    {
+        try
+        {
+            if (a != b || a <= 0 || a >= original.Length || original[a] is not ('\n' or '\r'))
+                return 0;
+            var selection = t.GetSelection();
+            if (selection.Length != 1)
+                return 0;
+            var caret = selection[0].GetBoundingRectangles();
+            var previous = selection[0].Clone();
+            previous.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, -1);
+            var rects = previous.GetBoundingRectangles();
+            return CaretAfterLineBreak(original, a, b,
+                caret.Length > 0 ? caret[0] : null,
+                rects.Length > 0 ? rects[0] : null);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
     internal static DesktopTarget? Capture()
     {
         try
@@ -173,8 +209,9 @@ internal sealed class DesktopTarget
                 DeliveryLog.Write("capture:focus-changed");
                 return null;
             }
-            DeliveryLog.Write("capture:ok");
-            return new DesktopTarget(e, window, original, a, b);
+            int skew = IsRichEditor(e) ? CaretAfterLineBreak(t, original, a, b) : 0;
+            DeliveryLog.Write(skew > 0 ? "capture:ok caret-after-line-break" : "capture:ok");
+            return new DesktopTarget(e, window, original, a + skew, b + skew) { reportedSkew = skew };
         }
         catch
         {
@@ -424,8 +461,9 @@ internal sealed class DesktopTarget
         {
             if (writeUncertain && !ReconcilePending())
                 return false;
+            int skew = hasWritten ? 0 : reportedSkew;
             return !writeUncertain && Snapshot(out var t) && t != null && GetRange(t, out int a, out int b)
-                && a == start + written.Length && b == (hasWritten ? start + written.Length : end);
+                && a + skew == start + written.Length && b + skew == (hasWritten ? start + written.Length : end);
         }
         catch
         {
@@ -458,11 +496,12 @@ internal sealed class DesktopTarget
             }
             if (text == written && hasWritten)
                 return true;
+            int skew = hasWritten ? 0 : reportedSkew;
             if (!Snapshot(out var t)
                 || t == null
                 || !GetRange(t, out int a, out int b)
-                || a != start + written.Length
-                || b != (hasWritten ? start + written.Length : end))
+                || a + skew != start + written.Length
+                || b + skew != (hasWritten ? start + written.Length : end))
             {
                 DeliveryLog.Write("apply:selection-or-snapshot-changed");
                 return false;
@@ -645,6 +684,27 @@ internal sealed class DesktopTarget
                         DeliveryLog.Write("apply:trailing-separator-reconciled");
                         return true;
                     }
+                    if (!placeholder && !hasWritten && IsRichEditor(element) &&
+                        GetRange(current, out int va, out int vb) && va == vb &&
+                        IsVanishedPlaceholder(baseline, start, end, text, observed, va))
+                    {
+                        baseline = "";
+                        start = end = 0;
+                        expected = observed;
+                        written = text;
+                        hasWritten = true;
+                        writeUncertain = false;
+                        pendingText = pendingExpected = null;
+                        DeliveryLog.Write("apply:hidden-placeholder-reconciled");
+                        return true;
+                    }
+                    if (!placeholder && !hasWritten && IsRichEditor(element) &&
+                        GetRange(current, out int na, out int nb) && na == nb &&
+                        TryReconcileRevealedLineBreak(baseline, start, end, text, observed, na, out var revealed))
+                    {
+                        AdoptRevealedLineBreak(revealed, observed, text);
+                        return true;
+                    }
                     if (Equivalent(observed, next)
                         || (placeholder
                             && Equivalent(observed, text)
@@ -717,6 +777,17 @@ internal sealed class DesktopTarget
             && GetRange(t, out int ca, out int cb)
             && ca == pendingText.Length
             && cb == ca;
+        if (!pendingPlaceholder && !hasWritten && IsRichEditor(element) &&
+            GetRange(t, out int va, out int vb) && va == vb &&
+            IsVanishedPlaceholder(baseline, start, end, pendingText, observed, va))
+            removedPlaceholder = true;
+        if (!pendingPlaceholder && !hasWritten && IsRichEditor(element) &&
+            GetRange(t, out int na, out int nb) && na == nb &&
+            TryReconcileRevealedLineBreak(baseline, start, end, pendingText, observed, na, out var revealed))
+        {
+            AdoptRevealedLineBreak(revealed, observed, pendingText);
+            return true;
+        }
         if (pendingPlaceholder
             && !hasWritten
             && !removedPlaceholder
@@ -819,6 +890,19 @@ internal sealed class DesktopTarget
         DeliveryLog.Write("apply:partial-reconciled");
         return true;
     }
+    private void AdoptRevealedLineBreak(string revealed, string observed, string text)
+    {
+        int lineBreak = revealed.Length - baseline.Length;
+        baseline = revealed;
+        start += lineBreak;
+        end += lineBreak;
+        expected = observed;
+        written = text;
+        hasWritten = true;
+        writeUncertain = false;
+        pendingText = pendingExpected = null;
+        DeliveryLog.Write("apply:revealed-line-break-reconciled");
+    }
     private bool TryConfirmPlaceholderTail(TextPattern t, string observed, string text)
     {
         // Chromium/Electron editors can expose a structural terminal line break
@@ -859,6 +943,23 @@ internal sealed class DesktopTarget
             var want = pendingExpected ?? "";
             while (common < observed.Length && common < want.Length && Equivalent(observed[common].ToString(), want[common].ToString()))
                 common++;
+            // Character kinds around the first difference (a letter, d digit, _ space, ~ nbsp,
+            // n line feed, r carriage return, p punctuation, ? other); the text itself is not logged.
+            static string Kinds(string s, int from, int to)
+            {
+                var sb = new System.Text.StringBuilder();
+                for (int i = Math.Max(0, from); i < Math.Min(s.Length, to); i++)
+                    sb.Append(s[i] switch
+                    {
+                        ' ' => '_', ' ' => '~', '\n' => 'n', '\r' => 'r',
+                        var c when char.IsLetter(c) => 'a',
+                        var c when char.IsDigit(c) => 'd',
+                        var c when char.IsPunctuation(c) || char.IsSymbol(c) => 'p',
+                        _ => '?'
+                    });
+                return sb.ToString();
+            }
+            DeliveryLog.Write($"apply:shape-kinds from={Math.Max(0, common - 4)} observed={Kinds(observed, common - 4, common + 6)} expected={Kinds(want, common - 4, common + 6)} original-end={Kinds(baseline, baseline.Length - 4, baseline.Length)} requested={Kinds(pendingText ?? "", 0, 6)}");
             DeliveryLog.Write($"apply:shape-diff first={common} baseline-end-space={baseline.Length > 0 && char.IsWhiteSpace(baseline[^1])} expected-end-space={want.Length > 0 && char.IsWhiteSpace(want[^1])} requested-start-space={pendingText?.Length > 0 && char.IsWhiteSpace(pendingText[0])}");
             DeliveryLog.Write($"apply:shape original={baseline.Length} expected={pendingExpected?.Length ?? 0} observed={observed.Length} requested={pendingText?.Length ?? 0} inserted={written.Length} placeholder={pendingPlaceholder} structuralEmpty={IsStructuralEmpty(baseline)} caret={(range ? a : -1)}:{(range ? b : -1)} terminalLf={observed.EndsWith("\n")} exactRequested={pendingText != null && Equivalent(observed.TrimEnd('\r', '\n'), pendingText)}");
             // Where the dictation was placed and what kind of editor holds it; no text is logged.
@@ -919,6 +1020,31 @@ internal sealed class DesktopTarget
             return false;
         actualBaseline = original[..^1];
         return true;
+    }
+    // Typing at the very start of a field can make only an accessible hint disappear:
+    // real draft text would remain after the inserted text.
+    internal static bool IsVanishedPlaceholder(string original, int a, int b, string requested, string actual, int caret)
+    {
+        return original.Length > 0 && a == 0 && b == 0 && requested.Length > 0 &&
+            caret == requested.Length && Equivalent(actual, requested);
+    }
+    // Chromium exposes a new line that holds only spaces without its line break, and shows
+    // the break once text is typed there. Accept only that one break, right at the caret.
+    internal static bool TryReconcileRevealedLineBreak(string original, int a, int b, string requested, string actual, int caret, out string revealed)
+    {
+        revealed = "";
+        if (a != b || a <= 0 || a > original.Length || requested.Length == 0 || original[a - 1] is not (' ' or ' '))
+            return false;
+        foreach (var lineBreak in new[] { "\n", "\r\n" })
+        {
+            if (caret == a + lineBreak.Length + requested.Length
+                && Equivalent(actual, original[..a] + lineBreak + requested + original[b..]))
+            {
+                revealed = original[..a] + lineBreak + original[b..];
+                return true;
+            }
+        }
+        return false;
     }
     internal static bool IsStructuralEmpty(string value) => value.Length <= 8
         && value.All(c => c is '\r' or '\n' or '\u200b' or '\ufeff' or '\u2060');

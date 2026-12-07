@@ -21,6 +21,44 @@ class DesktopSmoke
             if (!DesktopTarget.PasteFallback.IsSupported("WoW") || DesktopTarget.PasteFallback.IsSupported("notepad"))
                 throw new Exception("Unsupported target accepted");
             Console.WriteLine("Fallback policy: PASS");
+            // A browser editor may expose its empty-field hint as text; it vanishes on the first keystroke.
+            if (!DesktopTarget.IsVanishedPlaceholder("Сообщение\n", 0, 0, "Привет", "Привет", 6)
+                || !DesktopTarget.IsVanishedPlaceholder("Ask anything", 0, 0, "Hi there", "Hi there", 8))
+                throw new Exception("Vanished placeholder was not recognized");
+            if (DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "ПриветСообщение", 15)
+                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "Привет", 5)
+                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 3, 3, "Привет", "Привет", 6)
+                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "Привед", 6)
+                || DesktopTarget.IsVanishedPlaceholder("", 0, 0, "Привет", "Привет", 6))
+                throw new Exception("Existing text was treated as a placeholder");
+            Console.WriteLine("Vanished placeholder: PASS");
+            // Chrome reports the caret on a new empty line before the line break; it is drawn below the text.
+            var dot = new Rect(151, 66, 5, 17);
+            if (DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(27, 100, 1, 17), dot) != 1
+                || DesktopTarget.CaretAfterLineBreak("Привет.\r\n", 7, 7, new Rect(27, 100, 1, 17), dot) != 2)
+                throw new Exception("Caret on a new line was not recognized");
+            if (DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(156, 66, 1, 17), dot) != 0
+                || DesktopTarget.CaretAfterLineBreak("Привет.\n\n", 8, 8, new Rect(27, 84, 1, 17), new Rect(155, 66, 1, 17)) != 0
+                || DesktopTarget.CaretAfterLineBreak("Привет. ", 7, 7, new Rect(27, 100, 1, 17), dot) != 0
+                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 5, 7, new Rect(27, 100, 1, 17), dot) != 0
+                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, null, dot) != 0
+                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(27, 100, 1, 17), null) != 0)
+                throw new Exception("Caret moved past a line break without evidence");
+            Console.WriteLine("Caret on a new line: PASS");
+            // A new line holding only a space is exposed without its line break until text follows it.
+            if (!DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHello", 14, out var revealed)
+                || revealed != "Привет. \n"
+                || !DesktopTarget.TryReconcileRevealedLineBreak("Привет.  ", 9, 9, "Hello", "Привет.  \r\nHello", 16, out var revealedCrLf)
+                || revealedCrLf != "Привет.  \r\n")
+                throw new Exception("Revealed line break was not reconciled");
+            if (DesktopTarget.TryReconcileRevealedLineBreak("Привет.", 7, 7, "Hello", "Привет.\nHello", 13, out _)
+                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHellx", 14, out _)
+                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHello", 13, out _)
+                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет.\n Hello", 14, out _)
+                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \n\nHello", 15, out _)
+                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 5, 8, "Hello", "Приве\nHello", 11, out _))
+                throw new Exception("Unrelated change accepted as a revealed line break");
+            Console.WriteLine("Revealed line break: PASS");
             // A dictation that continues existing text is separated from it by one space.
             if (DesktopTarget.LeadingSeparator("Привет, как дела?", 17) != " "
                 || DesktopTarget.LeadingSeparator("слово", 5) != " "
