@@ -7,7 +7,7 @@
 #   Licenses\      licence texts, including LICENSE and THIRD-PARTY.md
 #
 #   package.ps1 -Output release\SparkSay-1.2.0               a release folder
-#   package.ps1 -Output release\SparkSay-1.2.0 -Zip           also the download and update archives
+#   package.ps1 -Output release\SparkSay-1.2.0 -Zip           also the archive (one: for download and for updates)
 #
 # Nothing has to be installed: app\SparkSay.exe looks for .NET only in app\runtime,
 # never in the system, so the copy behaves the same on every computer.
@@ -97,21 +97,10 @@ if ($Zip) {
     }
     $name = Split-Path $Output -Leaf
     $parent = Split-Path $Output -Parent
-    # The archive people download.
-    $download = Join-Path $parent "$name-Windows-x64.zip"
-    New-Zip $Output $download @('SparkSay.exe', 'app', 'Licenses')
-    # The archive the built-in updater installs. Versions 1.0.0-1.1.0 accept a package
-    # only with SparkSay.dll at the top, so this copy carries one; it is never loaded.
-    $staging = Join-Path $parent "$name-update"
-    if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
-    Copy-Item $Output $staging -Recurse
-    Copy-Item (Join-Path $app 'SparkSay.dll') $staging
-    # Installed copies already have the model in the data folder: updates stay small.
-    Remove-Item (Join-Path $staging 'app/models') -Recurse -Force
-    $update = Join-Path $parent "$name-Windows-x64-update.zip"
-    New-Zip $staging $update @('SparkSay.exe', 'SparkSay.dll', 'app', 'Licenses')
-    Remove-Item $staging -Recurse -Force
-    Write-Host "Download: $download"
-    Write-Host "Update:   $update"
+    # The one archive: people download it and the built-in updater installs it.
+    # (Versions 1.0.x cannot install this layout; they are updated by downloading it.)
+    $archive = Join-Path $parent "$name-Windows-x64.zip"
+    New-Zip $Output $archive @('SparkSay.exe', 'app', 'Licenses')
+    Write-Host "Archive: $archive"
 }
 Write-Host "Ready: $Output"
