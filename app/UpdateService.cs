@@ -7,6 +7,8 @@ namespace SparkSay;
 
 internal sealed record UpdateManifest(string Version, string Platform, string PackageUrl, long PackageSize, string Sha256, DateTimeOffset ExpiresUtc);
 internal sealed record CheckedUpdate(UpdateManifest Manifest, byte[] ManifestBytes, byte[] Signature);
+// The feed is correctly signed but past its date: nothing is wrong with it, it is only old.
+internal sealed class UpdateExpiredException() : Exception("Expired update metadata.");
 
 // No executable is launched by this service. Configuration is supplied by the signed release build.
 internal sealed class UpdateService
@@ -33,6 +35,15 @@ internal sealed class UpdateService
             throw new CryptographicException("Expected a P-256 public key.");
     }
 
+    // What the user is told when a check or an installation fails.
+    internal static string FailureText(Exception ex) => ex switch
+    {
+        HttpRequestException or OperationCanceledException => "Сервер обновлений недоступен. Проверьте подключение и повторите.",
+        UpdateExpiredException => "Сведения об обновлениях на сервере устарели. Повторите проверку позже.",
+        CryptographicException or InvalidDataException => "Обновление не прошло проверку подписи или целостности.",
+        _ => "Не удалось установить обновление: " + ex.Message
+    };
+
     private void ValidateUri(Uri uri)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort ||
@@ -52,10 +63,13 @@ internal sealed class UpdateService
         if (!Version.TryParse(value.Version, out var version) || version.Revision >= 0 || version.Build < 0 ||
             value.Platform != "windows-x64" || value.PackageSize is <= 0 or > MaxPackageBytes ||
             value.Sha256 is null || value.Sha256.Length != 64 || !value.Sha256.All(Uri.IsHexDigit) ||
-            value.ExpiresUtc <= now || value.ExpiresUtc > now.AddDays(90) ||
+            value.ExpiresUtc > now.AddDays(90) ||
             !Uri.TryCreate(value.PackageUrl, UriKind.Absolute, out var package))
-            throw new InvalidDataException("Invalid or expired update metadata.");
+            throw new InvalidDataException("Invalid update metadata.");
         ValidateUri(package);
+        // Checked last: only a feed that is sound in every other way is merely old.
+        if (value.ExpiresUtc <= now)
+            throw new UpdateExpiredException();
         return version > installed ? value : null;
     }
 

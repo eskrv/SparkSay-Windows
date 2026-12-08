@@ -161,7 +161,7 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
             nextId = nextId == MaxId ? FirstId : nextId + 1;
             // Register the requested chord first. On conflict the old shortcut survives.
             if (!platform.Register(id, chord))
-                return Fail("Комбинация занята или зарезервирована Windows. Предыдущая сохранена.");
+                return Fail("Комбинация занята или зарезервирована Windows." + (active == null ? "" : " Предыдущая сохранена."));
             newId = id;
         }
         if (activeId is int previousId && !platform.Unregister(previousId))
@@ -297,8 +297,40 @@ internal sealed class HotkeyController(IHotkeyPlatform platform, Func<long>? clo
     }
 }
 
+// The dictation key pressed while the previous dictation is still being finished.
+// The press is kept, and the next dictation starts as soon as that work ends.
+internal sealed class QueuedPress
+{
+    // In toggle mode a press this soon after the one that stopped the dictation repeats
+    // that press (an impatient double press); it does not ask for another dictation.
+    internal const long RepeatWindow = 500;
+    private bool waiting;
+    // A held key waits until it is released; in toggle mode a second press takes the first back.
+    // sinceStop: milliseconds since the previous dictation began to be finished.
+    internal void Press(bool hold, long sinceStop)
+    {
+        if (hold)
+            waiting = true;
+        else if (sinceStop >= RepeatWindow)
+            waiting = !waiting;
+    }
+    // The held key went up, or turned out to be part of a shortcut, before recording could start.
+    internal void Release() => waiting = false;
+    internal bool Take()
+    {
+        bool taken = waiting;
+        waiting = false;
+        return taken;
+    }
+}
+
 internal sealed class GlobalHotkey : IDisposable
 {
+    // The line beside the status on the dictation page. A shortcut that could not be
+    // registered (another program holds it) is reported instead of being offered.
+    internal static string Hint(string hotkey, bool hold, bool working) => working
+        ? (hold ? "Удерживайте " : "Нажмите ") + hotkey + " в любом поле"
+        : hotkey + " не работает: выберите другое сочетание в настройках";
     private const int WmHotkey = 0x0312;
     private readonly HwndSource source;
     private readonly DispatcherTimer timer;
@@ -506,6 +538,8 @@ internal sealed class GlobalHotkey : IDisposable
 
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int vk);
+    // The key as Windows sees it: presses hidden by a hook do not count.
+    internal static bool KeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
     internal static bool AnyOtherKeyDown(HotkeyChord chord)
     {
         int key = (int)chord.Key;

@@ -330,6 +330,102 @@ Console.WriteLine("Hotkey parsing, toggle/hold, release, conflicts, right Alt po
     Console.WriteLine("Held Ctrl+Win hiding, Start mask, shortcut cancel and lock release passed.");
 }
 
+// A release the hook never saw (the key went up over an elevated window or a UAC
+// prompt) must not leave that key counted as held.
+{
+    // The keys Windows itself reports as down: what it was shown, not what the hook hid.
+    var seen = new HashSet<int>();
+    var filter = new ModifierChordFilter(Parse("Ctrl+Win"), () => false, seen.Contains);
+    var inj = new List<(int Vk, bool Up)>();
+    ChordVerdict Step(int vk, bool down, long t, out ChordSignal s)
+    {
+        inj.Clear();
+        var verdict = filter.Handle(vk, down, t, inj, out s);
+        foreach (var (key, up) in inj)
+        {
+            if (up)
+                seen.Remove(key);
+            else
+                seen.Add(key);
+        }
+        if (verdict != ChordVerdict.Swallow)
+        {
+            if (down)
+                seen.Add(vk);
+            else
+                seen.Remove(vk);
+        }
+        return verdict;
+    }
+    ChordSignal sig;
+    Step(0xA2, true, 0, out _);
+    seen.Remove(0xA2);
+    Require(Step(0x5B, true, 60_000, out sig) == ChordVerdict.Pass && sig == ChordSignal.None,
+        "Win alone after an unseen Ctrl release does not start dictation");
+    Require(Step(0x5B, false, 60_100, out sig) == ChordVerdict.Pass && sig == ChordSignal.None, "and Windows sees its release");
+    Require(Step(0xA3, true, 61_000, out _) == ChordVerdict.Pass && Step(0xA3, false, 61_100, out _) == ChordVerdict.Pass,
+        "Ctrl keeps working in other programs");
+    Require(Step(0xA2, true, 62_000, out _) == ChordVerdict.Pass
+        && Step(0x5B, true, 62_050, out sig) == ChordVerdict.Swallow
+        && sig == ChordSignal.Pressed,
+        "a real Ctrl+Win still starts dictation");
+    Step(0x5B, false, 63_000, out sig);
+    Require(sig == ChordSignal.Released, "and ends it");
+    Step(0xA2, false, 63_050, out _);
+
+    // After a shortcut cancelled the chord its keys are visible to Windows again.
+    Step(0xA2, true, 70_000, out _);
+    Step(0x5B, true, 70_050, out _);
+    Require(Step(0x27, true, 70_200, out sig) == ChordVerdict.SwallowAndReplay && sig == ChordSignal.Cancelled, "cancelled by a shortcut");
+    seen.Clear();
+    Step(0xA3, true, 80_000, out _);
+    Step(0xA3, false, 80_050, out _);
+    Require(Step(0xA2, true, 81_000, out _) == ChordVerdict.Pass
+        && Step(0x5B, true, 81_050, out sig) == ChordVerdict.Swallow
+        && sig == ChordSignal.Pressed,
+        "the chord works again when a cancelled one was released unseen");
+    Console.WriteLine("Unseen key releases do not leave the chord half-held.");
+}
+
+// A shortcut that could not be registered is not offered as if it worked.
+{
+    var taken = new FakePlatform { Conflict = true };
+    using var none = new HotkeyController(taken);
+    var space = Parse("Ctrl+Shift+Space");
+    Require(!none.Configure(space, false) && none.LastError.Length > 0 && !none.LastError.Contains("Предыдущая"),
+        "a first registration that fails does not claim an earlier shortcut was kept: " + none.LastError);
+    taken.Conflict = false;
+    Require(none.Configure(Parse("Alt+F9"), false), "another shortcut registers");
+    taken.Conflict = true;
+    Require(!none.Configure(space, false) && none.LastError.Contains("Предыдущая сохранена"), "a failed change says the earlier shortcut stays");
+    Require(GlobalHotkey.Hint("Ctrl+Shift+Space", false, true) == "Нажмите Ctrl+Shift+Space в любом поле", "toggle hint");
+    Require(GlobalHotkey.Hint("Ctrl+Win", true, true) == "Удерживайте Ctrl+Win в любом поле", "hold hint");
+    var broken = GlobalHotkey.Hint("Ctrl+Shift+Space", false, false);
+    Require(broken.Contains("Ctrl+Shift+Space") && broken.Contains("не работает") && !broken.Contains("Нажмите") && broken.Contains("настройках"),
+        "a shortcut that is not registered is reported, not offered: " + broken);
+    Console.WriteLine("A shortcut that could not be registered is reported on the main page.");
+}
+
+// The dictation key pressed while the previous dictation is still being finished
+// starts the next one as soon as that work ends, instead of being lost.
+{
+    var queue = new QueuedPress();
+    Require(!queue.Take(), "nothing waits at first");
+    queue.Press(hold: true, sinceStop: 50);
+    Require(queue.Take() && !queue.Take(), "a held key starts the next dictation once");
+    queue.Press(hold: true, sinceStop: 50);
+    queue.Release();
+    Require(!queue.Take(), "a key released before recording could start begins nothing");
+    queue.Press(hold: false, sinceStop: 2000);
+    Require(queue.Take(), "a toggle press is kept");
+    queue.Press(hold: false, sinceStop: 2000);
+    queue.Press(hold: false, sinceStop: 2600);
+    Require(!queue.Take(), "a second toggle press takes the first back");
+    queue.Press(hold: false, sinceStop: 200);
+    Require(!queue.Take(), "a double press of the stop key does not start another dictation");
+    Console.WriteLine("A press during finishing is kept for the next dictation.");
+}
+
 // The dedicated key hook runs on its own thread and stops when asked.
 {
     var watch = System.Diagnostics.Stopwatch.StartNew();

@@ -21,6 +21,10 @@ public partial class MainWindow : Window
     private DesktopTarget.PasteFallback? fallbackTarget;
     private nint originalWindow;
     private bool busy, global, stopPending, cancelRequested, deliveryFailed, loaded;
+    // finishing: End is at work. A press of the dictation key in that time waits in queued.
+    private bool finishing, hotkeyWorks = true;
+    private long finishingSince;
+    private readonly QueuedPress queued = new();
     private Task deliveryTask = Task.CompletedTask;
     private long nextLiveAttempt;
     private string lastPreview = "", delivered = "", latestStable = "", latestCommitted = "";
@@ -65,6 +69,9 @@ public partial class MainWindow : Window
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
         }
         RefreshShortcutHint();
+        // Defaults stand in for settings that could not be read; they are not saved over the file.
+        if (settings.Unread)
+            Status.Text = "Настройки не прочитаны. Перезапустите SparkSay.";
         previewTimer.Tick += (_, _) => DrainPreview();
         demoClock.Tick += (_, _) => DemoTick();
         if (verification)
@@ -93,6 +100,10 @@ public partial class MainWindow : Window
                 {
                     if (recording == null && !busy)
                         _ = Begin(true);
+                    // The previous dictation is still being stopped or delivered: the
+                    // press must not be lost, or the user speaks into nothing.
+                    else if (finishing || busy && recording != null)
+                        queued.Press(hold: true, Environment.TickCount64 - finishingSince);
                 }
                 else
                     _ = Toggle(true);
@@ -100,6 +111,7 @@ public partial class MainWindow : Window
             hotkey.Released += () =>
             {
                 DeliveryLog.Write("hotkey:released");
+                queued.Release();
                 if (!global)
                     return;
                 if (busy)
@@ -114,6 +126,7 @@ public partial class MainWindow : Window
             hotkey.Cancelled += () =>
             {
                 DeliveryLog.Write("hotkey:cancelled");
+                queued.Release();
                 if (!global)
                     return;
                 cancelRequested = true;
@@ -125,7 +138,10 @@ public partial class MainWindow : Window
                 else if (recording != null)
                     _ = End();
             };
-            ConfigureHotkey();
+            if (!ConfigureHotkey())
+                TrayNotice(ShortcutHint.Text);
+            if (settings.Unread)
+                TrayNotice("Настройки не прочитаны: файл занят или недоступен. Перезапустите SparkSay.");
         };
         tray = new System.Windows.Forms.NotifyIcon
         {
@@ -147,6 +163,12 @@ public partial class MainWindow : Window
         }));
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => Dispatcher.Invoke(() =>
+        {
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+        });
+        tray.BalloonTipClicked += (_, _) => Dispatcher.Invoke(() =>
         {
             Show();
             WindowState = WindowState.Normal;
@@ -1225,6 +1247,7 @@ public partial class MainWindow : Window
         }
         settings.Hotkey = candidate;
         settings.PushToTalk = hold;
+        hotkeyWorks = true;
         HotkeyText.Text = candidate;
         HoldMode.IsChecked = hold;
         ToggleMode.IsChecked = !hold;
@@ -1244,16 +1267,27 @@ public partial class MainWindow : Window
         if (hotkey == null || !GlobalHotkey.TryParse(settings.Hotkey, out var mods, out var vk))
         {
             HotkeyStatus.Text = "Некорректное сочетание.";
+            hotkeyWorks = false;
+            RefreshShortcutHint();
             return false;
         }
         bool ok = hotkey.Configure(mods, vk, settings.PushToTalk);
         HotkeyStatus.Text = ok ? "" : hotkey.LastError;
+        hotkeyWorks = ok;
         RefreshShortcutHint();
         return ok;
     }
+    // Started at sign-in SparkSay has no window on screen, so a problem that keeps
+    // dictation from working is said from the tray icon.
+    private void TrayNotice(string text)
+    {
+        if (tray != null && Environment.GetCommandLineArgs().Contains("--background"))
+            tray.ShowBalloonTip(10000, "SparkSay", text, System.Windows.Forms.ToolTipIcon.Warning);
+    }
     private void RefreshShortcutHint()
     {
-        ShortcutHint.Text = (settings.PushToTalk ? "Удерживайте " : "Нажмите ") + settings.Hotkey + " в любом поле";
+        ShortcutHint.Text = GlobalHotkey.Hint(settings.Hotkey, settings.PushToTalk, hotkeyWorks);
+        ShortcutHint.SetResourceReference(TextBlock.ForegroundProperty, hotkeyWorks ? "Ink2" : "Caution");
         PressDescription.Text = settings.PushToTalk
             ? "Запись идёт, пока клавиша нажата"
             : "Нажмите один раз, чтобы начать, и ещё раз, чтобы закончить";
@@ -1319,7 +1353,10 @@ public partial class MainWindow : Window
     {
         if (busy)
         {
-            if (global && system)
+            // While the previous dictation is being finished, a press asks for the next one.
+            if (system && finishing)
+                queued.Press(hold: false, Environment.TickCount64 - finishingSince);
+            else if (global && system)
             {
                 stopPending = true;
                 recording?.RequestStop();
@@ -1559,6 +1596,8 @@ public partial class MainWindow : Window
         if (busy || recording == null)
             return;
         busy = true;
+        finishing = true;
+        finishingSince = Environment.TickCount64;
         RecordButton.IsEnabled = false;
         Status.Text = "Обработка…";
         if (global)
@@ -1714,10 +1753,19 @@ public partial class MainWindow : Window
             global = false;
             target = null;
             fallbackTarget = null;
+            finishing = false;
             if (pendingLearned is { } waiting)
             {
                 pendingLearned = null;
                 Learned(waiting);
+            }
+            // The dictation key was pressed again during this work and, if it is a held
+            // key, is still down. Begin marks the window busy before it first waits, so
+            // a release arriving right after this is seen as a stop request.
+            if (queued.Take())
+            {
+                DeliveryLog.Write("dictation:queued-start");
+                _ = Begin(true);
             }
         }
     }
@@ -1819,7 +1867,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             DeliveryLog.Write("update:failed " + ex.GetType().Name);
-            UpdateState.Text = UpdateFailure(ex);
+            UpdateState.Text = UpdateService.FailureText(ex);
         }
         finally
         {
@@ -1903,7 +1951,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             DeliveryLog.Write("update:failed " + ex.GetType().Name);
-            UpdateBannerNote.Text = UpdateFailure(ex);
+            UpdateBannerNote.Text = UpdateService.FailureText(ex);
         }
         finally
         {
@@ -1922,12 +1970,6 @@ public partial class MainWindow : Window
             updateBusy = false;
         }
     }
-    private static string UpdateFailure(Exception ex) => ex switch
-    {
-        System.Net.Http.HttpRequestException or OperationCanceledException => "Сервер обновлений недоступен. Проверьте подключение и повторите.",
-        System.Security.Cryptography.CryptographicException or InvalidDataException => "Обновление не прошло проверку подписи или целостности.",
-        _ => "Не удалось установить обновление: " + ex.Message
-    };
 }
 
 // The journal shows phrases grouped by day; each line keeps the phrase it stands for.

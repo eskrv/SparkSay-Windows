@@ -109,8 +109,7 @@ internal static class UpdateInstall
                     throw new InvalidDataException("Пакет неполный.");
                 total += written;
             }
-            // The application is one self-contained file; nothing else is required beside it.
-            if (!File.Exists(Path.Combine(stage, "SparkSay.exe")))
+            if (!Whole(stage))
                 throw new InvalidDataException("В пакете отсутствует приложение.");
             Directory.Move(stage, final);
             return Path.Combine(final, "SparkSay.exe");
@@ -121,19 +120,31 @@ internal static class UpdateInstall
                 Directory.Delete(stage, true);
         }
     }
+    // A version folder holds the launcher a person starts and, in app, the application it
+    // starts. With either missing (removed by an antivirus, say) the version cannot run.
+    private static bool Whole(string folder) => new[] { Path.Combine(folder, "SparkSay.exe"), Path.Combine(folder, "app", "SparkSay.exe") }
+        .All(file => File.Exists(file) && !File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint));
+    // The program to start instead of this copy: the activated version, when it is newer
+    // and whole. Otherwise this copy keeps running and offers the update again.
+    internal static string? NewerLauncher(string root, Version current)
+    {
+        var marker = Path.Combine(root, "current.txt");
+        if (!File.Exists(marker)
+            || !Version.TryParse(File.ReadAllText(marker).Trim(), out var version)
+            || version.Revision >= 0
+            || version.Build < 0
+            || version <= current)
+            return null;
+        var folder = Path.Combine(root, version.ToString());
+        return Whole(folder) ? Path.Combine(folder, "SparkSay.exe") : null;
+    }
     internal static bool RedirectToNewer(string[] args)
     {
-        if (args.Contains("--wait-old") || !File.Exists(Marker))
+        if (args.Contains("--wait-old"))
             return false;
         try
         {
-            if (!Version.TryParse(File.ReadAllText(Marker).Trim(), out var version)
-                || version.Revision >= 0
-                || version.Build < 0
-                || version <= CurrentVersion)
-                return false;
-            var exe = Path.Combine(Root, version.ToString(), "SparkSay.exe");
-            if (!File.Exists(exe) || File.GetAttributes(exe).HasFlag(FileAttributes.ReparsePoint))
+            if (NewerLauncher(Root, CurrentVersion) is not { } exe)
                 return false;
             var start = new ProcessStartInfo(exe) { UseShellExecute = false };
             if (args.Contains("--background"))

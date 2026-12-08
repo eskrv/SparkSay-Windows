@@ -61,11 +61,17 @@ internal sealed class UserSettings
     public bool DarkTheme { get; set; } = true;
     public string Theme { get; set; } = "system";
     public List<ReplacementRule> Dictionary { get; set; } = new();
+    // The settings file exists but could not be read: these are defaults, not the user's choices.
+    internal bool Unread
+    {
+        get; private set;
+    }
 
     internal static UserSettings Load() => Load(FilePath);
     internal static UserSettings Load(string path)
     {
-        var settings = LocalJson.Read<UserSettings>(path) ?? new UserSettings();
+        var settings = LocalJson.Read<UserSettings>(path, out bool unreadable) ?? new UserSettings();
+        settings.Unread = unreadable;
         settings.Normalize();
         return settings;
     }
@@ -218,40 +224,69 @@ internal static class LocalJson
 {
     private const long MaximumFileBytes = 4 * 1024 * 1024;
 
-    internal static T? Read<T>(string path) where T : class
+    // A file held by another program (an antivirus scan, a backup) is usually free again
+    // within moments, so reading is tried a few times before giving up.
+    private const int ReadAttempts = 5, RetryMilliseconds = 200;
+    // Files that exist but could not be read. Their content is unknown, so they are not
+    // written over: a save made from defaults would erase the user's settings and dictionary.
+    private static readonly HashSet<string> unread = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static T? Read<T>(string path) where T : class => Read<T>(path, out _);
+    // Null with unreadable set: the file is there, but its content could not be read.
+    internal static T? Read<T>(string path, out bool unreadable) where T : class
     {
-        try
+        unreadable = false;
+        var full = Path.GetFullPath(path);
+        for (int attempt = 1; ; attempt++)
         {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length > MaximumFileBytes)
-                return null;
-            using var file = info.OpenRead();
-            return JsonSerializer.Deserialize<T>(file);
-        }
-        catch (IOException)
-        {
-            return null;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
-        catch (JsonException)
-        {
-            // The next save would replace the damaged file with defaults; keep a copy so
-            // dictionary rules and other values can still be recovered by hand.
             try
             {
-                File.Copy(path, path + ".bad", overwrite: true);
+                var info = new FileInfo(full);
+                T? value = null;
+                if (info.Exists)
+                {
+                    // Too large to be one of SparkSay's files: handled like a damaged one.
+                    if (info.Length > MaximumFileBytes)
+                        throw new JsonException();
+                    using var file = info.OpenRead();
+                    value = JsonSerializer.Deserialize<T>(file);
+                }
+                lock (unread)
+                    unread.Remove(full);
+                return value;
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            return null;
+            catch (JsonException)
+            {
+                // The next save replaces a damaged or oversized file with defaults; keep a copy
+                // so dictionary rules and other values can still be recovered by hand.
+                try
+                {
+                    File.Copy(full, full + ".bad", overwrite: true);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                lock (unread)
+                    unread.Remove(full);
+                return null;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (attempt == ReadAttempts)
+                    break;
+                Thread.Sleep(RetryMilliseconds);
+            }
         }
+        unreadable = true;
+        lock (unread)
+            unread.Add(full);
+        return null;
     }
 
     internal static void Write<T>(string path, T value)
     {
+        lock (unread)
+            if (unread.Contains(Path.GetFullPath(path)))
+                throw new IOException("Файл " + Path.GetFileName(path) + " не удалось прочитать, поэтому он не перезаписан. Перезапустите SparkSay.");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try

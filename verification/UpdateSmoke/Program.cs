@@ -64,7 +64,43 @@ Reject(() => service.VerifyManifest(Bytes(manifest),
     wrongKey.SignData(Bytes(manifest), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
     now),
     "wrong key");
-Reject(() => Verify(manifest with { ExpiresUtc = now.AddSeconds(-1) }), "expired");
+// A feed past its date is correctly signed, only old: the user is told that, not that
+// a signature check failed.
+{
+    Exception? stale = null, forged = null;
+    try
+    {
+        Verify(manifest with { ExpiresUtc = now.AddSeconds(-1) });
+    }
+    catch (Exception ex)
+    {
+        stale = ex;
+    }
+    try
+    {
+        service.VerifyManifest(Bytes(manifest with { ExpiresUtc = now.AddSeconds(-1) }),
+            wrongKey.SignData(Bytes(manifest with { ExpiresUtc = now.AddSeconds(-1) }), HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation),
+            now);
+    }
+    catch (Exception ex)
+    {
+        forged = ex;
+    }
+    Assert(stale is UpdateExpiredException, "an expired feed is reported as expired");
+    Assert(forged is CryptographicException, "an expired feed with a wrong signature is a signature failure");
+    Assert(UpdateService.FailureText(stale!) != UpdateService.FailureText(forged!)
+        && !UpdateService.FailureText(stale!).Contains("подпис", StringComparison.OrdinalIgnoreCase),
+        "the expired message does not blame the signature");
+    try
+    {
+        Verify(manifest with { ExpiresUtc = now.AddSeconds(-1), Platform = "macos-arm64" });
+    }
+    catch (Exception ex)
+    {
+        stale = ex;
+    }
+    Assert(stale is not UpdateExpiredException, "an expired feed that is also malformed is invalid, not just old");
+}
 Reject(() => Verify(manifest with { ExpiresUtc = now.AddYears(1) }), "overlong validity");
 Reject(() => Verify(manifest with { Platform = "macos-arm64" }), "wrong platform");
 Reject(() => Verify(manifest with { PackageUrl = "http://updates.example.com/app.zip" }), "insecure URL");
@@ -87,23 +123,34 @@ var qaRoot = Path.Combine(Path.GetTempPath(), "SparkSayUpdateSmoke-" + Guid.NewG
 Directory.CreateDirectory(qaRoot);
 try
 {
-    var localZip = Path.Combine(qaRoot, "fixture.zip");
-    using (var archive = System.IO.Compression.ZipFile.Open(localZip, System.IO.Compression.ZipArchiveMode.Create))
+    CheckedUpdate Fixture(string file, params string[] names)
     {
-        foreach (var name in new[] { "SparkSay.exe" })
+        using (var archive = System.IO.Compression.ZipFile.Open(file, System.IO.Compression.ZipArchiveMode.Create))
         {
-            using var writer = new StreamWriter(archive.CreateEntry(name).Open());
-            writer.Write("synthetic verification fixture");
+            foreach (var name in names)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry(name).Open());
+                writer.Write("synthetic verification fixture");
+            }
         }
+        var zipBytes = File.ReadAllBytes(file);
+        var zipManifest = manifest with
+        {
+            PackageSize = zipBytes.Length,
+            Sha256 = Convert.ToHexString(SHA256.HashData(zipBytes))
+        };
+        byte[] metadata = Bytes(zipManifest);
+        return new CheckedUpdate(zipManifest, metadata, Sign(metadata));
     }
-    var zipBytes = File.ReadAllBytes(localZip);
-    var zipManifest = manifest with
-    {
-        PackageSize = zipBytes.Length,
-        Sha256 = Convert.ToHexString(SHA256.HashData(zipBytes))
-    };
-    byte[] metadata = Bytes(zipManifest);
-    var checkedUpdate = new CheckedUpdate(zipManifest, metadata, Sign(metadata));
+    // The program a person starts is only a launcher: without the application folder
+    // beside it the version cannot run, so such a package is not staged.
+    var bareZip = Path.Combine(qaRoot, "bare.zip");
+    var bare = Fixture(bareZip, "SparkSay.exe");
+    await RejectAsync(() => UpdateInstall.StageAsync(service, bare, bareZip, default, Path.Combine(qaRoot, "Versions")),
+        "package without the application folder");
+    Assert(!Directory.Exists(Path.Combine(qaRoot, "Versions", "1.0.1")), "nothing of it is left staged");
+    var localZip = Path.Combine(qaRoot, "fixture.zip");
+    var checkedUpdate = Fixture(localZip, "SparkSay.exe", "app/SparkSay.exe");
     var target = await UpdateInstall.StageAsync(service, checkedUpdate, localZip, default, Path.Combine(qaRoot, "Versions"));
     Assert(File.Exists(target) && File.ReadAllText(target) == "synthetic verification fixture",
         "signed ZIP staged to versioned directory (not executed)");
@@ -113,6 +160,13 @@ try
     Assert(again == target && File.Exists(again) && !File.Exists(Path.Combine(Path.GetDirectoryName(again)!, "leftover.txt")),
         "stale staged version is replaced, not fatal");
     var versions = Path.Combine(qaRoot, "Versions");
+    // An older copy hands over to the activated version only while that version can run.
+    File.WriteAllText(Path.Combine(versions, "current.txt"), "1.0.1");
+    Assert(UpdateInstall.NewerLauncher(versions, new Version(1, 0, 0)) == target, "an older copy hands over to the activated version");
+    Assert(UpdateInstall.NewerLauncher(versions, new Version(1, 0, 1)) is null, "the activated version does not hand over to itself");
+    File.Delete(Path.Combine(versions, "1.0.1", "app", "SparkSay.exe"));
+    Assert(UpdateInstall.NewerLauncher(versions, new Version(1, 0, 0)) is null,
+        "a version that lost its application is not handed over to");
     foreach (var name in new[] { "0.9.0", "1.0.0", ".stage-" + Guid.NewGuid().ToString("N"), "notes" })
         Directory.CreateDirectory(Path.Combine(versions, name));
     UpdateInstall.PruneOldVersions(versions, new Version(1, 0, 0));

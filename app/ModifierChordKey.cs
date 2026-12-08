@@ -16,7 +16,7 @@ internal enum ChordVerdict
 // modifiers were released and their further events are hidden, so dictated text
 // is not taken for Ctrl+letter shortcuts. If another key joins at once (Ctrl+Win+Right
 // switches desktops), the modifiers are pressed again and the key replayed after them.
-internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDown)
+internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDown, Func<int, bool>? stillDown = null)
 {
     internal const long CancelWindow = 700;
     private const int MenuMask = 0xE8;
@@ -58,6 +58,7 @@ internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDo
                     passed.Remove(vk);
                     return ChordVerdict.Pass;
                 }
+                DropUnseenReleases(vk);
                 if (repeat || passed.Contains(vk) || !Satisfied() || othersDown())
                 {
                     if (!passed.Contains(vk))
@@ -89,6 +90,7 @@ internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDo
                     state = State.Idle;
                 return ChordVerdict.Swallow;
             default:
+                DropUnseenReleases(vk);
                 if (physical.Count == 0)
                 {
                     state = State.Idle;
@@ -96,6 +98,19 @@ internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDo
                 }
                 return ChordVerdict.Pass;
         }
+    }
+
+    // A key released while an elevated window or a UAC prompt had the keyboard never
+    // reaches the hook, and would stay counted as held: a lone Win would then start a
+    // dictation. Before the chord and after a cancel Windows was shown every press, so
+    // its own key state tells which keys are really still down. While the chord is
+    // hidden (Engaged, Draining) Windows believes the keys are up and cannot be asked.
+    private void DropUnseenReleases(int current)
+    {
+        if (stillDown == null)
+            return;
+        physical.RemoveAll(key => key != current && !stillDown(key));
+        passed.RemoveAll(key => !physical.Contains(key));
     }
 
     // The releases were not seen (the session was locked while the chord was held).
@@ -138,7 +153,7 @@ internal sealed class ModifierChordKey : IDisposable
         this.dispatcher = dispatcher;
         this.signal = signal;
         callback = OnKey;
-        filter = new ModifierChordFilter(chord, () => GlobalHotkey.AnyOtherKeyDown(chord));
+        filter = new ModifierChordFilter(chord, () => GlobalHotkey.AnyOtherKeyDown(chord), GlobalHotkey.KeyDown);
         thread = new Thread(Run) { IsBackground = true, Name = "SparkSay chord hook", Priority = ThreadPriority.Highest };
         thread.Start();
         ready.Wait();

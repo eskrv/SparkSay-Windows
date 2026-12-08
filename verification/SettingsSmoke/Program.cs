@@ -31,6 +31,70 @@ try
     File.WriteAllText(preferences, "{");
     Require(UserSettings.Load(preferences).Language == "", "Corrupt settings fallback");
     Require(File.ReadAllText(preferences + ".bad") == "{", "Corrupt settings kept beside the defaults");
+    {
+        // Settings that could not be read (another program holds the file) are not
+        // replaced by defaults: nothing is written until a start reads them.
+        var held = Path.Combine(folder, "held.json");
+        new UserSettings { Hotkey = "Alt+F9", Dictionary = [new("гитхаб", "GitHub")] }.Save(held);
+        var original = File.ReadAllText(held);
+        UserSettings blind;
+        using (new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            blind = UserSettings.Load(held);
+        Require(blind.Unread && blind.Hotkey == "Ctrl+Shift+Space", "a held settings file loads as defaults and says so");
+        bool refused = false;
+        try
+        {
+            blind.Save(held);
+        }
+        catch (IOException)
+        {
+            refused = true;
+        }
+        Require(refused && File.ReadAllText(held) == original, "defaults are not written over settings that could not be read");
+        var next = UserSettings.Load(held);
+        Require(!next.Unread && next.Hotkey == "Alt+F9" && next.Dictionary.Count == 1, "the next start reads them");
+        next.EffectOpacity = 0.5;
+        next.Save(held);
+        Require(UserSettings.Load(held).EffectOpacity == 0.5, "and saving works again");
+
+        // A file held only for a moment (an antivirus scan, a backup) is read on a retry.
+        var hold = new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var release = Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            hold.Dispose();
+        });
+        var patient = UserSettings.Load(held);
+        release.Wait();
+        Require(!patient.Unread && patient.Hotkey == "Alt+F9", "a briefly held file is read on a retry");
+
+        var counted = Path.Combine(folder, "held-stats.json");
+        var before = new DictationStatistics();
+        before.Record("раз два", TimeSpan.FromSeconds(1));
+        before.Save(counted);
+        DictationStatistics empty;
+        using (new FileStream(counted, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            empty = DictationStatistics.Load(counted);
+        empty.Record("три", TimeSpan.FromSeconds(1));
+        refused = false;
+        try
+        {
+            empty.Save(counted);
+        }
+        catch (IOException)
+        {
+            refused = true;
+        }
+        Require(refused && DictationStatistics.Load(counted).TotalWords == 2, "statistics that could not be read are not replaced");
+
+        // A file too large to be settings is set aside like a damaged one.
+        var huge = Path.Combine(folder, "huge.json");
+        File.WriteAllText(huge, new string(' ', 4 * 1024 * 1024) + "{}");
+        var fresh = UserSettings.Load(huge);
+        Require(!fresh.Unread && new FileInfo(huge + ".bad").Length == new FileInfo(huge).Length, "an oversized file is kept beside the defaults");
+        fresh.Save(huge);
+        Require(new FileInfo(huge).Length < 4096, "and then replaced");
+    }
     settings.Dictionary = [new("новая строка", "\n"), new("таб", "a\tb")];
     Require(settings.ApplyDictionary("раз новая строка два таб") == "раз   два a b", "Control characters in replacements become spaces");
     settings.Dictionary = [new("вижуал студио", "Visual studio"), new("спарк", "Spark"), new("один два три", "123")];
