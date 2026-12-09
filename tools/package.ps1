@@ -19,7 +19,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $Output = [IO.Path]::GetFullPath((Join-Path $repo $Output))
-if (Test-Path $Output) { Remove-Item $Output -Recurse -Force }
+# The folder is built afresh. What is already there is removed only when it is plainly an
+# earlier package: inside release\ and with an app\ folder. A mistyped -Output (release,
+# release\old, the repository itself) must not erase former builds or the working folder.
+if (Test-Path -LiteralPath $Output) {
+    $release = Join-Path $repo 'release'
+    $inRelease = $Output.StartsWith($release + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+    $isFolder = Test-Path -LiteralPath $Output -PathType Container
+    $empty = $isFolder -and -not (Get-ChildItem -LiteralPath $Output -Force | Select-Object -First 1)
+    $package = $inRelease -and (Test-Path -LiteralPath (Join-Path $Output 'app') -PathType Container)
+    if (-not ($empty -or $package)) {
+        throw "$Output already exists and is not an earlier package in release\. Choose another -Output or remove it yourself."
+    }
+    Remove-Item -LiteralPath $Output -Recurse -Force
+}
 $app = Join-Path $Output 'app'
 
 # The program, without .NET itself. Other processors' libraries are dropped.

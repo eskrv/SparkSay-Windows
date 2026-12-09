@@ -65,9 +65,6 @@ internal static class ModelFiles
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromMinutes(5));
-        cancellation = timeout.Token;
         Directory.CreateDirectory(Path.GetDirectoryName(Asr)!);
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
         await Fetch(client,
@@ -76,6 +73,7 @@ internal static class ModelFiles
             "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53",
             AsrHash,
             38_257_705,
+            IdleLimit,
             cancellation);
         await Fetch(client,
             Vad,
@@ -83,20 +81,27 @@ internal static class ModelFiles
             "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
             VadHash,
             8_000_000,
+            IdleLimit,
             cancellation);
         // Both files now match their pinned hashes.
         Damaged = false;
     }
-    private static async Task Fetch(HttpClient client, string path, string name, string compressedHash, string hash, int maximum, CancellationToken token)
+    // There is no limit on the whole download: a slow connection finishes however long
+    // it takes. Only a connection that has sent nothing for this long is given up.
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(90);
+    internal static async Task Fetch(HttpClient client, string path, string name, string compressedHash, string hash, int maximum, TimeSpan idleLimit, CancellationToken token)
     {
         static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
         if (File.Exists(path) && new FileInfo(path).Length <= maximum && Hash(await File.ReadAllBytesAsync(path, token)) == hash)
             return;
-        using var response = await client.GetAsync(Base + name, HttpCompletionOption.ResponseHeadersRead, token);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(token);
+        idle.CancelAfter(idleLimit);
+        using var response = await client.GetAsync(Base + name, HttpCompletionOption.ResponseHeadersRead, idle.Token);
         response.EnsureSuccessStatusCode();
-        using var stream = await response.Content.ReadAsStreamAsync(token);
+        idle.CancelAfter(idleLimit);
+        using var stream = await response.Content.ReadAsStreamAsync(idle.Token);
         using var compressed = new MemoryStream();
-        await CopyBounded(stream, compressed, maximum, token);
+        await CopyBounded(stream, compressed, maximum, idle.Token, () => idle.CancelAfter(idleLimit));
         if (Hash(compressed.ToArray()) != compressedHash)
             throw new InvalidDataException("Неверная контрольная сумма загрузки");
         compressed.Position = 0;
@@ -118,12 +123,13 @@ internal static class ModelFiles
                 File.Delete(temporary);
         }
     }
-    private static async Task CopyBounded(Stream input, Stream output, int maximum, CancellationToken token)
+    private static async Task CopyBounded(Stream input, Stream output, int maximum, CancellationToken token, Action? arrived = null)
     {
         var buffer = new byte[65536];
         int count;
         while ((count = await input.ReadAsync(buffer, token)) != 0)
         {
+            arrived?.Invoke();
             if (output.Length + count > maximum)
                 throw new InvalidDataException("Размер модели превышен");
             await output.WriteAsync(buffer.AsMemory(0, count), token);

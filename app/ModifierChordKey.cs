@@ -134,17 +134,12 @@ internal sealed class ModifierChordFilter(HotkeyChord chord, Func<bool> othersDo
 // on its own thread; other keys are only passed on, never stored.
 internal sealed class ModifierChordKey : IDisposable
 {
-    private const uint WmQuit = 0x0012;
     private readonly Dispatcher dispatcher;
     private readonly Action<ChordSignal> signal;
     private readonly ModifierChordFilter filter;
-    private readonly KeyboardProc callback;
-    private readonly Thread thread;
-    private readonly ManualResetEventSlim ready = new();
+    private readonly KeyboardHook hook;
     private readonly object gate = new();
     private readonly List<(int Vk, bool Up)> inject = new();
-    private nint hook;
-    private uint threadId;
     private volatile bool disposed;
     internal HotkeyChord Chord => filter.Chord;
 
@@ -152,46 +147,28 @@ internal sealed class ModifierChordKey : IDisposable
     {
         this.dispatcher = dispatcher;
         this.signal = signal;
-        callback = OnKey;
         filter = new ModifierChordFilter(chord, () => GlobalHotkey.AnyOtherKeyDown(chord), GlobalHotkey.KeyDown);
-        thread = new Thread(Run) { IsBackground = true, Name = "SparkSay chord hook", Priority = ThreadPriority.Highest };
-        thread.Start();
-        ready.Wait();
-        if (hook == 0)
-            throw new InvalidOperationException("Cannot watch the shortcut");
-    }
-
-    private void Run()
-    {
-        threadId = GetCurrentThreadId();
-        PeekMessage(out _, 0, 0, 0, 0);
-        hook = SetWindowsHookEx(13, callback, GetModuleHandle(null), 0);
-        ready.Set();
-        if (hook == 0)
-            return;
         try
         {
-            while (GetMessage(out _, 0, 0, 0) > 0)
-            {
-            }
+            hook = new KeyboardHook("SparkSay chord hook", OnKey);
         }
-        finally
+        catch (InvalidOperationException)
         {
-            UnhookWindowsHookEx(hook);
+            throw new InvalidOperationException("Cannot watch the shortcut");
         }
     }
 
-    private nint OnKey(int code, nint message, nint data)
+    private bool OnKey(nint message, nint data)
     {
-        if (code < 0 || disposed)
-            return CallNextHookEx(hook, code, message, data);
+        if (disposed)
+            return false;
         int vk = Marshal.ReadInt32(data), scan = Marshal.ReadInt32(data, 4), flags = Marshal.ReadInt32(data, 8);
         // Injected events, including SparkSay's own, pass untouched.
         if ((flags & 0x10) != 0)
-            return CallNextHookEx(hook, code, message, data);
+            return false;
         bool down = message is 0x100 or 0x104, up = message is 0x101 or 0x105;
         if (!down && !up)
-            return CallNextHookEx(hook, code, message, data);
+            return false;
         ChordVerdict verdict;
         ChordSignal result;
         lock (gate)
@@ -209,7 +186,7 @@ internal sealed class ModifierChordKey : IDisposable
                 if (!disposed)
                     signal(result);
             }));
-        return verdict == ChordVerdict.Pass ? CallNextHookEx(hook, code, message, data) : 1;
+        return verdict != ChordVerdict.Pass;
     }
 
     private static void Send(int vk, int scan, bool up, bool extended) =>
@@ -221,35 +198,16 @@ internal sealed class ModifierChordKey : IDisposable
             return !disposed && filter.Release();
     }
 
+    // The session was unlocked or the computer woke up: the hook may have been removed meanwhile.
+    internal void Refresh() => hook.Refresh();
+
     public void Dispose()
     {
         if (disposed)
             return;
         disposed = true;
-        if (hook != 0)
-        {
-            PostThreadMessage(threadId, WmQuit, 0, 0);
-            thread.Join(2000);
-        }
+        hook.Dispose();
     }
 
-    private delegate nint KeyboardProc(int code, nint message, nint data);
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Message
-    {
-        internal nint Window;
-        internal uint Id;
-        internal nint WParam, LParam;
-        internal uint Time;
-        internal int X, Y;
-    }
-    [DllImport("user32.dll", SetLastError = true)] private static extern nint SetWindowsHookEx(int id, KeyboardProc callback, nint module, uint thread);
-    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
-    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hook);
-    [DllImport("user32.dll")] private static extern int GetMessage(out Message message, nint window, uint first, uint last);
-    [DllImport("user32.dll")] private static extern bool PeekMessage(out Message message, nint window, uint first, uint last, uint remove);
-    [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint thread, uint message, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, nint extra);
-    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
 }

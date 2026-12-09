@@ -19,6 +19,10 @@ internal sealed class UpdateService
     private readonly Uri feed;
     private readonly Version installed;
     private readonly HashSet<string> allowedHosts;
+    // How requests leave the program. The checks replace it and use no network.
+    internal Func<HttpMessageHandler> Transport { get; init; } = () => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+    // A download is given up when no data arrives for this long.
+    internal TimeSpan IdleLimit { get; init; } = TimeSpan.FromSeconds(90);
 
     internal UpdateService(Uri feed, byte[] publicKey, Version installed, IEnumerable<string> allowedHosts)
     {
@@ -44,10 +48,15 @@ internal sealed class UpdateService
         _ => "Не удалось установить обновление: " + ex.Message
     };
 
-    private void ValidateUri(Uri uri)
+    // The feed, its signature and the package address named in the signed feed stay on the
+    // listed hosts. A redirect met while the package is downloaded may lead to any HTTPS
+    // host: the file is checked against the size and hash from the signed feed before it
+    // is opened, and the file hosts behind a release page change without notice. A list
+    // of them built into installed copies could not be corrected by an update.
+    private void ValidateUri(Uri uri, bool anyHost = false)
     {
         if (!uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort ||
-            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || !allowedHosts.Contains(uri.Host))
+            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0 || !(anyHost || allowedHosts.Contains(uri.Host)))
             throw new InvalidDataException("Untrusted update URL.");
     }
 
@@ -94,14 +103,19 @@ internal sealed class UpdateService
         var temporary = path + ".tmp";
         try
         {
+            // There is no limit on the whole download: a slow connection finishes however
+            // long it takes. Only a connection that has gone silent is given up.
+            using var idle = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            idle.CancelAfter(IdleLimit);
             using var client = NewClient();
-            using var response = await GetAsync(client, url, cancellation);
+            using var response = await GetAsync(client, url, idle.Token, package: true);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is long length && length != update.PackageSize)
                 throw new InvalidDataException("Wrong package size.");
-            await using (var input = await response.Content.ReadAsStreamAsync(cancellation))
+            idle.CancelAfter(IdleLimit);
+            await using (var input = await response.Content.ReadAsStreamAsync(idle.Token))
             await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                await VerifyAndCopyAsync(input, output, update, cancellation);
+                await VerifyAndCopyAsync(input, output, update, idle.Token, () => idle.CancelAfter(IdleLimit));
             File.Move(temporary, path);
             return path;
         }
@@ -112,7 +126,8 @@ internal sealed class UpdateService
         }
     }
 
-    internal static async Task VerifyAndCopyAsync(Stream input, Stream output, UpdateManifest update, CancellationToken cancellation)
+    // `arrived` is called for every piece read, so the caller can tell a slow download from a silent one.
+    internal static async Task VerifyAndCopyAsync(Stream input, Stream output, UpdateManifest update, CancellationToken cancellation, Action? arrived = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[65536];
@@ -120,6 +135,7 @@ internal sealed class UpdateService
         int count;
         while ((count = await input.ReadAsync(buffer, cancellation)) != 0)
         {
+            arrived?.Invoke();
             total += count;
             if (total > update.PackageSize)
                 throw new InvalidDataException("Package too large.");
@@ -131,11 +147,7 @@ internal sealed class UpdateService
             throw new CryptographicException("Package integrity check failed.");
     }
 
-    private static HttpClient NewClient() => new(new HttpClientHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false
-    })
+    private HttpClient NewClient() => new(Transport())
     {
         Timeout = TimeSpan.FromMinutes(5)
     };
@@ -158,11 +170,11 @@ internal sealed class UpdateService
         return output.ToArray();
     }
 
-    private async Task<HttpResponseMessage> GetAsync(HttpClient client, Uri uri, CancellationToken cancellation)
+    private async Task<HttpResponseMessage> GetAsync(HttpClient client, Uri uri, CancellationToken cancellation, bool package = false)
     {
         for (int i = 0; i < 5; i++)
         {
-            ValidateUri(uri);
+            ValidateUri(uri, package && i > 0);
             var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancellation);
             if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308))
                 return response;

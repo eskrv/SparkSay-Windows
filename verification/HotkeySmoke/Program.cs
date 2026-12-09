@@ -435,6 +435,69 @@ Console.WriteLine("Hotkey parsing, toggle/hold, release, conflicts, right Alt po
     Console.WriteLine("Dedicated key hook lifecycle passed.");
 }
 
+// Windows removes a keyboard hook that answered too slowly and tells nobody. The hook
+// notices that it has not been called for a while and installs itself afresh.
+// The key used here (0xE8) is not assigned to anything.
+{
+    int seen = 0;
+    void Tap()
+    {
+        Native.keybd_event(0xE8, 0, 0, 0);
+        Native.keybd_event(0xE8, 0, 2, 0);
+        Thread.Sleep(150);
+    }
+    using var watched = new KeyboardHook("SparkSay check hook",
+        (_, data) =>
+        {
+            if (System.Runtime.InteropServices.Marshal.ReadInt32(data) == 0xE8)
+                Interlocked.Increment(ref seen);
+            return false;
+        },
+        silence: 400,
+        checkEvery: 100);
+    Tap();
+    Require(seen == 2, "a hook sees a key go down and up");
+    var handle = (nint)typeof(KeyboardHook)
+        .GetField("hook", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+        .GetValue(watched)!;
+    Require(Native.UnhookWindowsHookEx(handle), "the hook is removed behind its back");
+    Tap();
+    Require(seen == 2, "a removed hook sees nothing");
+    Thread.Sleep(900);
+    Tap();
+    Require(seen == 4, "a removed hook is installed afresh after a silence");
+    // A hook that is alive is replaced too (nothing tells the two cases apart) and loses no key.
+    Thread.Sleep(900);
+    Tap();
+    Require(seen == 6, "a live hook replaced after a silence still sees every key once");
+    // Asked for at once when the session is unlocked or the computer wakes.
+    Require(Native.UnhookWindowsHookEx((nint)typeof(KeyboardHook)
+        .GetField("hook", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+        .GetValue(watched)!), "removed again");
+    watched.Refresh();
+    Thread.Sleep(100);
+    Tap();
+    Require(seen == 8, "a refresh installs the hook at once");
+    Console.WriteLine("Keyboard hook recovery passed.");
+}
+
+// The reserved right Ctrl: which of its events are kept from other programs.
+{
+    var key = new DedicatedKeyState(armed: true);
+    Require(key.Handle(true, false, out var went) && went == true, "a press is kept and starts dictation");
+    Require(key.Handle(true, false, out went) && went == null, "a repeated press is kept and starts nothing");
+    Require(key.Handle(false, true, out went) && went == false, "the release is kept and stops dictation");
+    // If a press ever goes by unseen, other programs saw it: its release must reach them
+    // too, or the key would stay down for them.
+    Require(!key.Handle(false, true, out went) && went == null, "a release whose press was not seen is passed on");
+    Require(key.Handle(true, false, out _) && key.Release() && !key.Release(), "a forced release reports the held key once");
+    var held = new DedicatedKeyState(armed: false);
+    Require(!held.Handle(true, false, out went) && went == null && !held.Handle(false, true, out went) && went == null,
+        "a key already down when reserved is left alone until released");
+    Require(held.Handle(true, false, out went) && went == true, "and works from the next press");
+    Console.WriteLine("Reserved key events passed.");
+}
+
 sealed class FakePlatform : IHotkeyPlatform
 {
     public Dictionary<int, HotkeyChord> Active { get; } = new();
@@ -479,3 +542,8 @@ sealed class FakePlatform : IHotkeyPlatform
     }
 }
 
+static class Native
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")] internal static extern void keybd_event(byte vk, byte scan, uint flags, nint extra);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] internal static extern bool UnhookWindowsHookEx(nint hook);
+}

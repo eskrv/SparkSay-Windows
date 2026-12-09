@@ -118,6 +118,63 @@ await RejectAsync(() => UpdateService.VerifyAndCopyAsync(new MemoryStream([1, 2,
 await RejectAsync(() => UpdateService.VerifyAndCopyAsync(new MemoryStream([1, 2, 3, 4, 5]), new MemoryStream(), manifest, default),
     "oversized package");
 
+// Downloading, with the network replaced by prepared answers.
+var downloads = Path.Combine(Path.GetTempPath(), "SparkSayUpdateSmoke-" + Guid.NewGuid().ToString("N"));
+try
+{
+    var routes = new Dictionary<string, Func<HttpResponseMessage>>();
+    var net = new UpdateService(new Uri("https://updates.example.com/latest.json"),
+        key.ExportSubjectPublicKeyInfo(),
+        new Version("1.0.0"),
+        ["updates.example.com"])
+    {
+        Transport = () => new Routes(routes),
+        IdleLimit = TimeSpan.FromMilliseconds(400)
+    };
+    HttpResponseMessage Redirect(string to)
+    {
+        var response = new HttpResponseMessage(System.Net.HttpStatusCode.Found);
+        response.Headers.Location = new Uri(to);
+        return response;
+    }
+    HttpResponseMessage Pieces(int pauseMs, int stallAfter = -1) => new(System.Net.HttpStatusCode.OK)
+    {
+        Content = new StreamContent(new SlowStream(package, pauseMs, stallAfter))
+    };
+    var candidate = new CheckedUpdate(manifest, Bytes(manifest), Sign(Bytes(manifest)));
+    const string named = "https://updates.example.com/app.zip", moved = "https://files.moved.example.net/app.zip";
+
+    // The address in the signed feed stays on the listed hosts, but the file itself may be
+    // served from any HTTPS host: it is checked against the signed size and hash.
+    routes[named] = () => Redirect(moved);
+    routes[moved] = () => Pieces(0);
+    var fetched = await net.DownloadAsync(candidate, downloads, default);
+    Assert(File.ReadAllBytes(fetched).SequenceEqual(package), "the package is followed to a host that is not listed");
+    routes[named] = () => Redirect("http://files.moved.example.net/app.zip");
+    await RejectAsync(() => net.DownloadAsync(candidate, downloads, default), "the package is not followed off HTTPS");
+    routes[named] = () => Redirect("https://files.moved.example.net:8443/app.zip");
+    await RejectAsync(() => net.DownloadAsync(candidate, downloads, default), "the package is not followed to another port");
+    // The feed and its signature are read only from the listed hosts.
+    routes["https://updates.example.com/latest.json"] = () => Redirect("https://files.moved.example.net/latest.json");
+    await RejectAsync(() => net.CheckAsync(default), "the feed is not followed to a host that is not listed");
+
+    // A slow connection finishes however long it takes; only silence ends a download.
+    routes[named] = () => Pieces(250);
+    var slow = await net.DownloadAsync(candidate, downloads, default);
+    Assert(File.ReadAllBytes(slow).SequenceEqual(package), "a slow download that keeps arriving finishes");
+    routes[named] = () => Pieces(0, stallAfter: 2);
+    var stalled = net.DownloadAsync(candidate, downloads, default);
+    Assert(await Task.WhenAny(stalled, Task.Delay(5000)) == stalled && stalled.IsCanceled,
+        "a download that stops arriving is given up");
+    Assert(UpdateService.FailureText(new TaskCanceledException()).Contains("недоступен"), "and is reported as an unreachable server");
+    Assert(!Directory.EnumerateFiles(downloads, "*.tmp").Any(), "no partial file is left");
+}
+finally
+{
+    if (Directory.Exists(downloads))
+        Directory.Delete(downloads, true);
+}
+
 // Stage a signed synthetic ZIP without executing its contents.
 var qaRoot = Path.Combine(Path.GetTempPath(), "SparkSayUpdateSmoke-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(qaRoot);
@@ -180,4 +237,46 @@ try
 finally
 {
     Directory.Delete(qaRoot, true);
+}
+
+// Answers requests from a table instead of the network.
+sealed class Routes(Dictionary<string, Func<HttpResponseMessage>> routes) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) =>
+        Task.FromResult(routes.TryGetValue(request.RequestUri!.AbsoluteUri, out var answer)
+            ? answer()
+            : new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+}
+
+// A body that arrives one byte at a time with a pause before each, and may then stop arriving for good.
+sealed class SlowStream(byte[] data, int pauseMs, int stallAfter) : Stream
+{
+    private int position;
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position
+    {
+        get => position;
+        set => throw new NotSupportedException();
+    }
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellation = default)
+    {
+        if (position == stallAfter)
+            await Task.Delay(Timeout.Infinite, cancellation);
+        if (position == data.Length)
+            return 0;
+        if (pauseMs > 0)
+            await Task.Delay(pauseMs, cancellation);
+        buffer.Span[0] = data[position++];
+        return 1;
+    }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellation) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellation).AsTask();
+    public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, default).GetAwaiter().GetResult();
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

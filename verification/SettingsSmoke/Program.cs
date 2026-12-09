@@ -227,6 +227,37 @@ try
     }
     else
         Console.WriteLine("Base model not downloaded here: bundled install checked only for wrong files.");
+    // A slider being dragged changes its value dozens of times: one write, after it rests.
+    var delay = new SaveDelay(400);
+    Require(!delay.Due(0), "nothing to write before any change");
+    delay.Changed(0);
+    delay.Changed(100);
+    delay.Changed(350);
+    Require(!delay.Due(700), "no write while the value is still changing");
+    Require(delay.Due(750) && !delay.Due(2000), "one write after the changes stop");
+    delay.Changed(3000);
+    Require(delay.Take() && !delay.Take() && !delay.Due(9000), "a waiting change is written when the program leaves");
+    // Downloading the base model, with the network replaced by a prepared answer:
+    // a slow connection finishes however long it takes, only silence ends the download.
+    {
+        byte[] model = new byte[4000];
+        new Random(7).NextBytes(model);
+        using var packed = new MemoryStream();
+        using (var gzip = new System.IO.Compression.GZipStream(packed, System.IO.Compression.CompressionLevel.Fastest, true))
+            gzip.Write(model);
+        byte[] compressed = packed.ToArray();
+        string Hex(byte[] bytes) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
+        var fetched = Path.Combine(folder, "fetched.bin");
+        var patience = TimeSpan.FromMilliseconds(400);
+        using var slow = new HttpClient(new Trickle(compressed, pieces: 4, pauseMs: 250, stallAfter: -1));
+        await ModelFiles.Fetch(slow, fetched, "model.gz", Hex(compressed), Hex(model), 100_000, patience, default);
+        Require(File.ReadAllBytes(fetched).SequenceEqual(model), "a slow model download that keeps arriving finishes");
+        File.Delete(fetched);
+        using var silent = new HttpClient(new Trickle(compressed, pieces: 4, pauseMs: 0, stallAfter: 2));
+        var stalled = ModelFiles.Fetch(silent, fetched, "model.gz", Hex(compressed), Hex(model), 100_000, patience, default);
+        Require(await Task.WhenAny(stalled, Task.Delay(5000)) == stalled && stalled.IsCanceled && !File.Exists(fetched),
+            "a model download that stops arriving is given up");
+    }
     Console.WriteLine("Settings, dictionary, statistics and history tests passed.");
 }
 finally
@@ -236,3 +267,47 @@ finally
     Directory.Delete(folder, true);
 }
 
+// Answers any request with a body that arrives in pieces, with a pause before each,
+// and may stop arriving for good after some of them.
+sealed class Trickle(byte[] data, int pieces, int pauseMs, int stallAfter) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) =>
+        Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new Body(data, pieces, pauseMs, stallAfter))
+        });
+    private sealed class Body(byte[] data, int pieces, int pauseMs, int stallAfter) : Stream
+    {
+        private int position, sent;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => position;
+            set => throw new NotSupportedException();
+        }
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellation = default)
+        {
+            if (sent == stallAfter)
+                await Task.Delay(Timeout.Infinite, cancellation);
+            if (position == data.Length)
+                return 0;
+            if (pauseMs > 0)
+                await Task.Delay(pauseMs, cancellation);
+            int count = Math.Min(Math.Min(buffer.Length, (data.Length + pieces - 1) / pieces), data.Length - position);
+            data.AsSpan(position, count).CopyTo(buffer.Span);
+            position += count;
+            sent++;
+            return count;
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellation) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellation).AsTask();
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, default).GetAwaiter().GetResult();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+}

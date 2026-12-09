@@ -91,6 +91,13 @@ internal static class TranscriptDelivery
             return (final[delivered.Length..], RecoveryKind.Remainder);
         return (final, RecoveryKind.Replace);
     }
+    // The final text was given to the field and refused without anything going wrong
+    // (keys of the shortcut still down, the editor not ready): it is given again, up to
+    // FinalRetries times, in either insertion mode. An attempt whose input may already
+    // be on its way only waits for it to show up; the text is never sent twice.
+    internal const int FinalRetries = 3;
+    internal static bool RetryFinal(int attempt, bool hasTarget, bool complete, bool failed) =>
+        attempt < FinalRetries && hasTarget && !complete && !failed;
     internal static string? Next(string delivered, string stable, string committed)
     {
         // Hypotheses may only append whole words. Corrections wait for a committed segment.

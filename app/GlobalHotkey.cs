@@ -359,6 +359,7 @@ internal sealed class GlobalHotkey : IDisposable
         // Keys released on the lock screen or a UAC prompt never reach the hook:
         // a held dedicated key would keep recording behind the lock screen.
         Microsoft.Win32.SystemEvents.SessionSwitch += SessionSwitched;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += PowerChanged;
         timer.Tick += (_, _) =>
         {
             controller.Tick();
@@ -474,8 +475,26 @@ internal sealed class GlobalHotkey : IDisposable
             timer.Stop();
     }
 
+    // Windows may have removed the keyboard hooks while the session was locked or the
+    // computer slept (it does so when a hook answers too slowly, and tells nobody).
+    private void RefreshHooks() => source.Dispatcher.BeginInvoke(new Action(() =>
+    {
+        if (disposed)
+            return;
+        dedicatedCtrl?.Refresh();
+        chordHook?.Refresh();
+    }));
+
+    private void PowerChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+            RefreshHooks();
+    }
+
     private void SessionSwitched(object? sender, Microsoft.Win32.SessionSwitchEventArgs e)
     {
+        if (e.Reason is Microsoft.Win32.SessionSwitchReason.SessionUnlock or Microsoft.Win32.SessionSwitchReason.ConsoleConnect or Microsoft.Win32.SessionSwitchReason.RemoteConnect)
+            RefreshHooks();
         if (e.Reason is not (Microsoft.Win32.SessionSwitchReason.SessionLock or Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect or Microsoft.Win32.SessionSwitchReason.RemoteDisconnect))
             return;
         source.Dispatcher.BeginInvoke(new Action(() =>
@@ -496,6 +515,7 @@ internal sealed class GlobalHotkey : IDisposable
             return;
         disposed = true;
         Microsoft.Win32.SystemEvents.SessionSwitch -= SessionSwitched;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= PowerChanged;
         timer.Stop();
         dedicatedCtrl?.Dispose();
         dedicatedCtrl = null;

@@ -193,8 +193,17 @@ public partial class MainWindow : Window
                 Hide();
             }
         };
+        sliderTimer.Tick += (_, _) =>
+        {
+            if (sliderSave.Due(Environment.TickCount64))
+                SaveSliders();
+        };
         Closed += (_, _) =>
         {
+            // A slider moved a moment before leaving is still written.
+            if (sliderSave.Take())
+                SaveSliders();
+            sliderTimer.Stop();
             previewTimer.Stop();
             TinyAsr.ClearCache();
             BatchRecognizer.ClearCache();
@@ -874,10 +883,36 @@ public partial class MainWindow : Window
         settings.Language = (RecognitionLanguage.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         settings.Save();
     }
+    // A slider being dragged reports dozens of values. The effect uses each at once, but the
+    // settings file is written once, when the slider has rested; nothing else is touched.
+    private readonly SaveDelay sliderSave = new();
+    private readonly System.Windows.Threading.DispatcherTimer sliderTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private void EffectSliderChanged(object s, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (loaded)
+        if (!loaded)
+            return;
+        // During a dictation the change is refused like any other setting.
+        if (recording != null || busy && modelDownload == null)
+        {
             SaveSettings(s, e);
+            return;
+        }
+        settings.EffectOpacity = OpacitySlider.Value;
+        settings.EffectScale = ScaleSlider.Value;
+        sliderSave.Changed(Environment.TickCount64);
+        sliderTimer.Start();
+    }
+    private void SaveSliders()
+    {
+        sliderTimer.Stop();
+        try
+        {
+            settings.Save();
+        }
+        catch (Exception ex)
+        {
+            HotkeyStatus.Text = ex.Message;
+        }
     }
 
     // A demonstration of the chosen effect: the dictation panel appears and a short
@@ -1650,11 +1685,7 @@ public partial class MainWindow : Window
                         DeliveryLog.Write("delivery:retry-at-final");
                     }
                     await DeliverAsync(final);
-                    for (int retry = 0; !settings.InsertAfterDictation
-                        && retry < 3
-                        && target != null
-                        && delivered != final
-                        && !deliveryFailed; retry++)
+                    for (int retry = 0; TranscriptDelivery.RetryFinal(retry, target != null, delivered == final, deliveryFailed); retry++)
                     {
                         await Task.Delay(200);
                         await DeliverAsync(final);
@@ -1936,11 +1967,12 @@ public partial class MainWindow : Window
         string? file = null;
         try
         {
-            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(15));
+            // The download has no overall limit, so a slow connection still finishes;
+            // the service gives up only a connection that has gone silent.
             UpdateBannerNote.Text = "Загрузка…";
-            file = await service.DownloadAsync(next, Path.Combine(ModelFiles.Root, "Updates"), limit.Token);
+            file = await service.DownloadAsync(next, Path.Combine(ModelFiles.Root, "Updates"), CancellationToken.None);
             UpdateBannerNote.Text = "Подпись проверена. Установка…";
-            var exe = await UpdateInstall.StageAsync(service, next, file, limit.Token);
+            var exe = await UpdateInstall.StageAsync(service, next, file, CancellationToken.None);
             var start = new ProcessStartInfo(exe) { UseShellExecute = false };
             start.ArgumentList.Add("--wait-old");
             start.ArgumentList.Add(Environment.ProcessId.ToString());

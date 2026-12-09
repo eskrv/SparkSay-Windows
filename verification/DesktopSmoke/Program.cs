@@ -285,10 +285,11 @@ class DesktopSmoke
     }
     // Text insertion only: types into its own temporary editor and sends no hotkeys.
     // Scenario 1 starts after whitespace, scenario 2 right after a word, scenario 3 pastes,
-    // scenario 4 types instead because the clipboard holds more than can be kept.
+    // scenario 4 types instead because the clipboard holds more than can be kept,
+    // scenario 5 has a key go down between preparing a paste and sending it.
     static int Insertion()
     {
-        foreach (int scenario in new[] { 1, 2, 3, 4 })
+        foreach (int scenario in new[] { 1, 2, 3, 4, 5 })
         {
             int caret = scenario == 2 ? 6 : 7;
             using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!,
@@ -382,6 +383,57 @@ class DesktopSmoke
                             Clipboard.Clear();
                     }
                 }
+                else if (scenario == 5)
+                {
+                    // The clipboard holds text that presses Shift when it is read, which happens
+                    // while the paste is being prepared: the key is down before anything is sent.
+                    // Nothing reaches the field, so nothing is left in doubt, the clipboard is
+                    // the user's again at once, and the next attempt succeeds.
+                    string? userText = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                    var own = new PressingText("свой текст", 0x10);
+                    var owner = new Thread(() =>
+                    {
+                        Clipboard.SetDataObject(own, false);
+                        System.Windows.Threading.Dispatcher.Run();
+                    });
+                    owner.SetApartmentState(ApartmentState.STA);
+                    owner.IsBackground = true;
+                    owner.Start();
+                    // Wait until whatever watches the clipboard has finished reading the new content.
+                    // Messages are handled meanwhile: this thread owned the clipboard a moment ago
+                    // and has to let it go before the new content is in place.
+                    for (int i = 0; i < 100 && (i < 15 || Environment.TickCount64 - own.LastRead < 1500); i++)
+                        Pump(100);
+                    try
+                    {
+                        own.Armed = true;
+                        bool sent = t.Apply("вставка ", true);
+                        own.Armed = false;
+                        if (!own.Pressed)
+                            throw new Exception("The key did not go down while the paste was prepared");
+                        if (sent)
+                            throw new Exception("A paste was sent with a key held");
+                        Expect(val.Current.Value, "prefix suffix", "field after the refused paste");
+                        if (t.HasUnconfirmedWrite)
+                            throw new Exception("A paste that was never sent is treated as unconfirmed");
+                        KeyboardInput.Up(0x10);
+                        Thread.Sleep(150);
+                        Expect(Clipboard.ContainsText() ? Clipboard.GetText() : "", "свой текст", "clipboard after the refused paste");
+                        Step(t.Apply("вставка ", true), "second attempt");
+                        Expect(val.Current.Value, "prefix вставка suffix", "text pasted on the second attempt");
+                        Expect(Clipboard.ContainsText() ? Clipboard.GetText() : "", "свой текст", "clipboard after the paste");
+                        Console.WriteLine("Paste refused before it was sent, then tried again: PASS");
+                    }
+                    finally
+                    {
+                        KeyboardInput.Up(0x10);
+                        System.Windows.Threading.Dispatcher.FromThread(owner)?.InvokeShutdown();
+                        if (userText != null)
+                            Clipboard.SetText(userText);
+                        else
+                            Clipboard.Clear();
+                    }
+                }
                 else
                 {
                     string? before = Clipboard.ContainsText() ? Clipboard.GetText() : null;
@@ -429,5 +481,40 @@ class DesktopSmoke
         [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
         internal static void Down(byte key) => keybd_event(key, 0, 0, UIntPtr.Zero);
         internal static void Up(byte key) => keybd_event(key, 0, 2, UIntPtr.Zero);
+        [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+        internal static bool IsDown(byte key) => (GetAsyncKeyState(key) & 0x8000) != 0;
+    }
+    // Clipboard text that presses a key at the moment it is read, once armed.
+    sealed class PressingText(string text, byte key) : IDataObject
+    {
+        internal volatile bool Armed, Pressed;
+        private long lastRead;
+        internal long LastRead => Interlocked.Read(ref lastRead);
+        private object? Read(string format)
+        {
+            Interlocked.Exchange(ref lastRead, Environment.TickCount64);
+            if (format != DataFormats.UnicodeText)
+                return null;
+            if (Armed && !Pressed)
+            {
+                KeyboardInput.Down(key);
+                for (int i = 0; i < 100 && !KeyboardInput.IsDown(key); i++)
+                    Thread.Sleep(5);
+                Pressed = true;
+            }
+            return text;
+        }
+        public object? GetData(string format) => Read(format);
+        public object? GetData(Type format) => format == typeof(string) ? Read(DataFormats.UnicodeText) : null;
+        public object? GetData(string format, bool autoConvert) => Read(format);
+        public bool GetDataPresent(string format) => format == DataFormats.UnicodeText;
+        public bool GetDataPresent(Type format) => format == typeof(string);
+        public bool GetDataPresent(string format, bool autoConvert) => format == DataFormats.UnicodeText;
+        public string[] GetFormats() => new[] { DataFormats.UnicodeText };
+        public string[] GetFormats(bool autoConvert) => GetFormats();
+        public void SetData(object data) => throw new NotSupportedException();
+        public void SetData(string format, object data) => throw new NotSupportedException();
+        public void SetData(Type format, object data) => throw new NotSupportedException();
+        public void SetData(string format, object data, bool autoConvert) => throw new NotSupportedException();
     }
 }

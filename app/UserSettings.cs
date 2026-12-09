@@ -152,7 +152,7 @@ internal sealed class UserSettings
     }
 
     // While words stream, the last words may still grow into a longer dictionary phrase
-    // ("клод" before "код" for "клод код"). They are held back until the next word
+    // ("вижуал" before "студио" for "вижуал студио"). They are held back until the next word
     // shows whether the phrase completes, so typed text does not have to be corrected.
     internal string WithoutPartialRule(string text)
     {
@@ -306,3 +306,26 @@ internal static class LocalJson
     }
 }
 
+
+// A value that changes many times in a row (a slider being dragged) is written to disk
+// once, after the changes stop, instead of once for every step.
+internal sealed class SaveDelay(long quiet = 400)
+{
+    private long? last;
+    internal void Changed(long now) => last = now;
+    // True once, when nothing has changed for the quiet time: write now.
+    internal bool Due(long now)
+    {
+        if (last is not long at || now - at < quiet)
+            return false;
+        last = null;
+        return true;
+    }
+    // Before the program leaves: true when a change is still waiting to be written.
+    internal bool Take()
+    {
+        bool waiting = last != null;
+        last = null;
+        return waiting;
+    }
+}

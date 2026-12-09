@@ -575,11 +575,7 @@ internal sealed class DesktopTarget
                         RestoreCorrectionCaret(writeStart, writeEnd);
                     return false;
                 }
-                writeUncertain = true;
-                pendingText = text;
-                pendingExpected = next;
-                pendingPlaceholder = placeholder;
-                pendingLongWrite = finalBatch || suffix.Length > 80;
+                MarkPending(text, next, placeholder, finalBatch || suffix.Length > 80);
                 value.SetValue(next);
                 if (!element.TryGetCurrentPattern(TextPattern.Pattern, out var tp)
                     || tp is not TextPattern actual
@@ -600,13 +596,10 @@ internal sealed class DesktopTarget
                 DeliveryLog.Write("apply:pre-write-focus-changed");
                 return false;
             }
-            writeUncertain = true;
-            pendingText = text;
-            pendingExpected = next;
-            pendingPlaceholder = placeholder;
-            pendingLongWrite = finalBatch || suffix.Length > 80;
+            bool longWrite = finalBatch || suffix.Length > 80;
             if (removal)
             {
+                MarkPending(text, next, placeholder, longWrite);
                 // The stale tail is the verified selection; one Backspace removes exactly it.
                 if (!NativeText.Backspace())
                 {
@@ -622,25 +615,37 @@ internal sealed class DesktopTarget
                 bool pasteReady = NativeText.PreparePaste(suffix, out uint clipboardSequence, out bool clipboardKept, restorable: true);
                 if (!pasteReady && clipboardKept)
                 {
-                    DeliveryLog.Write("apply:paste-not-confirmed");
+                    DeliveryLog.Write("apply:paste-not-prepared");
                     return false;
                 }
                 if (!Snapshot(out t) || t == null || !GetRange(t, out a, out b) ||
-                    a != writeStart || b != writeEnd || ModifiersHeld() ||
-                    !(pasteReady ? NativeText.Paste(clipboardSequence) : NativeText.Send(suffix)))
+                    a != writeStart || b != writeEnd || ModifiersHeld())
+                {
+                    // Nothing was sent. The clipboard goes back to the user at once, so that
+                    // another attempt starts from their content and not from our text.
+                    NativeText.FinishPaste(true);
+                    DeliveryLog.Write("apply:paste-not-sent");
+                    return false;
+                }
+                MarkPending(text, next, placeholder, longWrite);
+                if (!(pasteReady ? NativeText.Paste(clipboardSequence) : NativeText.Send(suffix)))
                 {
                     DeliveryLog.Write("apply:paste-not-confirmed");
                     return false;
                 }
                 DeliveryLog.Write(pasteReady ? "apply:paste-sent" : "apply:typed-clipboard-kept");
             }
-            else if (!NativeText.Send(suffix))
+            else
             {
-                DeliveryLog.Write("apply:send-input-failed");
-                return false;
+                MarkPending(text, next, placeholder, longWrite);
+                if (!NativeText.Send(suffix))
+                {
+                    DeliveryLog.Write("apply:send-input-failed");
+                    return false;
+                }
             }
             // A provider may report an old value briefly; wait only for exact known result.
-            var confirmationDeadline = Environment.TickCount64 + (pendingLongWrite
+            var confirmationDeadline = Environment.TickCount64 + (longWrite
                 ? Math.Clamp(1800L + suffix.Length * 15L, 4000L, 20000L)
                 : 1600L);
             do
@@ -743,6 +748,18 @@ internal sealed class DesktopTarget
         {
             return false;
         }
+    }
+    // From here on the field may hold our text without having confirmed it. The mark is
+    // set only when input is about to leave: a write that never left (the paste could not
+    // be prepared, a key went down first) leaves nothing to reconcile and nothing in the
+    // field, so it can simply be tried again and is not reported as a partial insertion.
+    private void MarkPending(string text, string next, bool placeholder, bool longWrite)
+    {
+        writeUncertain = true;
+        pendingText = text;
+        pendingExpected = next;
+        pendingPlaceholder = placeholder;
+        pendingLongWrite = longWrite;
     }
     private bool ReconcilePending()
     {

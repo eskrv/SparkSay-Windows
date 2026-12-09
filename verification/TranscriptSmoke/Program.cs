@@ -69,3 +69,15 @@ Check(TranscriptDelivery.Recovery("привет как", "Привет, как �
 Check(TranscriptDelivery.Recovery("привет мир как", "привет мир") == ("привет мир", RecoveryKind.Replace),
     "Field holds extra words: copy the full text and say so");
 Console.WriteLine("Clipboard recovery plan passed");
+
+// A final text that was refused (keys of the shortcut still down, the editor not ready)
+// is given to the field again, whether it is streamed or inserted whole: the insertion
+// mode is not part of the decision.
+Check(TranscriptDelivery.RetryFinal(0, hasTarget: true, complete: false, failed: false)
+    && TranscriptDelivery.RetryFinal(2, hasTarget: true, complete: false, failed: false),
+    "A refused final text is tried again");
+Check(!TranscriptDelivery.RetryFinal(3, hasTarget: true, complete: false, failed: false), "Three more attempts at most");
+Check(!TranscriptDelivery.RetryFinal(0, hasTarget: true, complete: true, failed: false), "A delivered text is not sent again");
+Check(!TranscriptDelivery.RetryFinal(0, hasTarget: true, complete: false, failed: true), "A failed delivery is not repeated");
+Check(!TranscriptDelivery.RetryFinal(0, hasTarget: false, complete: false, failed: false), "No field, no attempt");
+Console.WriteLine("Final delivery retries passed");
