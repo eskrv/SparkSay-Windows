@@ -4,6 +4,7 @@
 <Compile Include="../../app/LiveDelivery.cs" Link="LiveDelivery.cs" />
 <Compile Include="../../app/Transcript.cs" Link="Transcript.cs" />
 <Compile Include="../../app/UserSettings.cs" Link="UserSettings.cs" />
+<Compile Include="../../app/LoginLaunch.cs" Link="LoginLaunch.cs" />
 <Compile Include="../../app/UpdateInstall.cs" Link="UpdateInstall.cs" />
 <Compile Include="../../app/UpdateService.cs" Link="UpdateService.cs" />
 <Compile Include="../../app/DictationStatistics.cs" Link="DictationStatistics.cs" />

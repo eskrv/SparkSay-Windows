@@ -173,48 +173,19 @@ internal sealed class UserSettings
         return text;
     }
 
-    // After an update SparkSay runs from a new version folder, and older folders are
-    // removed. A login entry left pointing at a removed or older copy is moved to the
-    // running one. A missing entry is not recreated: the user may have removed it.
+    // At start: keeps the sign-in task pointing at a copy that exists (see LoginLaunch.Refresh).
     internal void RefreshLaunchAtLogin()
     {
         if (!LaunchAtLogin || UpdateInstall.LaunchPath is not { } executable)
             return;
-        const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        using var run = Registry.CurrentUser.OpenSubKey(key, writable: true);
-        if (run?.GetValue("SparkSay") is not string registered)
-            return;
-        var expected = "\"" + executable + "\" --background";
-        if (string.Equals(registered, expected, StringComparison.OrdinalIgnoreCase))
-            return;
-        var target = registered.StartsWith('"') && registered.IndexOf('"', 1) is int end and > 1 ? registered[1..end] : registered;
-        var versions = Path.GetFullPath(Path.Combine(ModelFiles.Root, "Versions")) + Path.DirectorySeparatorChar;
-        bool stale;
-        try
-        {
-            stale = !File.Exists(target) || Path.GetFullPath(target).StartsWith(versions, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            stale = true;
-        }
-        if (stale)
-            run.SetValue("SparkSay", expected, RegistryValueKind.String);
+        LoginLaunch.Current.Refresh(executable, Path.Combine(ModelFiles.Root, "Versions"));
     }
     // Invoke only after an explicit change in the application's settings.
     internal void SetLaunchAtLogin(bool enabled)
     {
-        const string key = @"Software\Microsoft\Windows\CurrentVersion\Run";
-        using var run = Registry.CurrentUser.CreateSubKey(key, writable: true);
-        if (enabled)
-        {
-            var executable = UpdateInstall.LaunchPath ?? throw new InvalidOperationException("Executable path unavailable.");
-            run.SetValue("SparkSay", "\"" + executable + "\" --background", RegistryValueKind.String);
-        }
-        else
-        {
-            run.DeleteValue("SparkSay", throwOnMissingValue: false);
-        }
+        LoginLaunch.Current.Set(enabled
+            ? UpdateInstall.LaunchPath ?? throw new InvalidOperationException("Executable path unavailable.")
+            : null);
         LaunchAtLogin = enabled;
         Save();
     }

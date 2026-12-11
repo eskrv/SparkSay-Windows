@@ -258,6 +258,89 @@ try
         Require(await Task.WhenAny(stalled, Task.Delay(5000)) == stalled && stalled.IsCanceled && !File.Exists(fetched),
             "a model download that stops arriving is given up");
     }
+    // Starting at sign-in: a Task Scheduler task of the user's own, under a test name, and
+    // registry keys of the test's own, so the real autostart is not touched.
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var keys = @"Software\SparkSay-test-" + id;
+        var login = new LoginLaunch("SparkSay test " + id, keys + @"\Run", keys + @"\Approved");
+        var versions = Path.Combine(folder, "Versions");
+        var running = Path.Combine(folder, "Program Files & more", "SparkSay.exe");
+        var older = Path.Combine(versions, "1.0.0", "SparkSay.exe");
+        var own = Path.Combine(folder, "Source", "SparkSay.exe");
+        foreach (var file in new[] { running, older, own })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, "");
+        }
+        void WriteEntry(string target)
+        {
+            using var run = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keys + @"\Run");
+            run.SetValue("SparkSay", LoginLaunch.Command(target));
+        }
+        try
+        {
+            login.Set(running);
+            var task = login.ReadTask();
+            Require(task is { Enabled: true, Arguments: "--background" } && task.Command == running && login.RunEntry() == null,
+                "turning it on registers an enabled sign-in task for this copy, with no Run entry");
+            var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+            Require(task!.Xml.Contains("<LogonTrigger>") && task.Xml.Contains("<UserId>" + sid + "</UserId>")
+                && task.Xml.Contains("<Priority>4</Priority>") && task.Xml.Contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
+                && task.Xml.Contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>")
+                && !task.Xml.Contains("<StopIfGoingOnBatteries>true"),
+                "the task starts at this user's sign-in, at normal priority, without a time limit, on battery too");
+
+            login.Set(older);
+            login.Refresh(running, versions);
+            Require(login.ReadTask()?.Command == running, "a task pointing at an older installed version moves to the running copy");
+            dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service")!)!;
+            scheduler.Connect();
+            login.Set(Path.Combine(folder, "removed", "SparkSay.exe"));
+            scheduler.GetFolder("\\").GetTask(login.TaskName).Enabled = false;
+            login.Refresh(running, versions);
+            Require(login.ReadTask() is { Enabled: false } moved && moved.Command == running,
+                "a task pointing at a removed copy moves to the running one and stays turned off if it was");
+
+            login.Set(own);
+            login.Refresh(running, versions);
+            Require(login.ReadTask()?.Command == own, "a task pointing at another existing copy outside the versions folder is kept");
+
+            login.DeleteTask();
+            WriteEntry(own);
+            login.Refresh(running, versions);
+            Require(login.ReadTask() is { Enabled: true } kept && kept.Command == own && login.RunEntry() == null,
+                "a Run entry from an earlier version becomes a task for the same copy, and the entry is removed");
+
+            login.DeleteTask();
+            WriteEntry(older);
+            login.Refresh(running, versions);
+            Require(login.ReadTask()?.Command == running && login.RunEntry() == null,
+                "a Run entry pointing at an older version becomes a task for the running copy");
+
+            login.DeleteTask();
+            WriteEntry(older);
+            using (var approved = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(keys + @"\Approved"))
+                approved.SetValue("SparkSay", new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+            login.Refresh(running, versions);
+            Require(login.ReadTask() == null && login.RunEntry() == LoginLaunch.Command(running),
+                "an entry turned off in Task Manager stays an entry, still moved to the running copy");
+
+            login.Set(running);
+            using (var approved = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(keys + @"\Approved"))
+                Require(login.RunEntry() == null && approved?.GetValue("SparkSay") == null && login.ReadTask() != null,
+                    "turning it on again replaces the entry and its Task Manager switch with the task");
+
+            login.Set(null);
+            login.Refresh(running, versions);
+            Require(login.ReadTask() == null && login.RunEntry() == null, "turning it off removes the task, and nothing comes back");
+        }
+        finally
+        {
+            login.DeleteTask();
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(keys, throwOnMissingSubKey: false);
+        }
+    }
     Console.WriteLine("Settings, dictionary, statistics and history tests passed.");
 }
 finally

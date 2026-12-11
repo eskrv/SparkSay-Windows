@@ -62,11 +62,16 @@ public partial class MainWindow : Window
         loaded = true;
         if (!verification)
         {
-            try
+            // Task Scheduler can take a moment to answer: the window does not wait for it.
+            _ = Task.Run(() =>
             {
-                settings.RefreshLaunchAtLogin();
-            }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException) { }
+                try
+                {
+                    settings.RefreshLaunchAtLogin();
+                }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException
+                    or InvalidOperationException or System.Runtime.InteropServices.COMException) { }
+            });
         }
         RefreshShortcutHint();
         // Defaults stand in for settings that could not be read; they are not saved over the file.
