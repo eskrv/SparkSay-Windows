@@ -7,11 +7,12 @@ namespace SparkSay;
 // A looping miniature of a dictation: a text field above, the dictation panel below
 // with its wave and the words heard so far. Streaming sends each word from the panel
 // into the field with the chosen effect; whole-text inserts everything at the end.
-// Drawn in the theme's colours, animated only while visible.
+// Drawn in the theme's colours, animated only while visible. When animations are turned
+// off in Windows, it is a still picture of the moment all words have been heard.
 internal sealed class InsertionDemo : FrameworkElement
 {
     private static readonly string[] Words = ["Привет,", "это", "пример", "диктовки"];
-    private const double Cycle = 7.2, ListenFrom = .4, FirstWord = .9, WordGap = .75, ListenTo = 3.9, ProcessTo = 4.7;
+    private const double Cycle = 7.2, ListenFrom = .4, FirstWord = .9, WordGap = .75, ListenTo = 3.9, ProcessTo = 4.7, Still = 3.85;
     private const double FlightTime = .46, FieldHeight = 32, PanelTop = 78, PanelHeight = 30, PanelWidth = 240, PanelTextLeft = 52;
     private static readonly Brush PanelFill = Frozen(new SolidColorBrush(Color.FromArgb(242, 28, 28, 30)));
     private static readonly Brush PanelInk = Frozen(new SolidColorBrush(Color.FromRgb(229, 236, 247)));
@@ -31,12 +32,14 @@ internal sealed class InsertionDemo : FrameworkElement
         Height = PanelTop + PanelHeight + 4;
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible)
+            round = -1;
+            if (IsVisible && SystemLook.Animations)
             {
                 clock.Restart();
-                round = -1;
                 CompositionTarget.Rendering += Frame;
             }
+            else if (IsVisible)
+                Draw(Still);
             else
             {
                 CompositionTarget.Rendering -= Frame;

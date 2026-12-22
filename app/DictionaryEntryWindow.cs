@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -10,7 +11,7 @@ namespace SparkSay;
 internal sealed class DictionaryEntryWindow : Window
 {
     private readonly TextBox replacement = new() { MaxLength = 2000 };
-    private readonly WrapPanel chips = new() { Margin = new Thickness(0, 0, 0, 2) };
+    private readonly WrapPanel chips = new();
     private readonly TextBox newVariant = new() { MaxLength = 200 };
     private readonly TextBlock problem = new() { Margin = new Thickness(0, 12, 0, 0), FontSize = 12, Visibility = Visibility.Collapsed };
     private readonly List<string> variants = new();
@@ -38,14 +39,12 @@ internal sealed class DictionaryEntryWindow : Window
         FontSize = 13;
         SetResourceReference(ForegroundProperty, "Ink");
 
-        var body = new StackPanel { Margin = new Thickness(26, 22, 26, 22) };
-
         // Header: title, a line of explanation, and a close button. The card is dragged by it.
         var header = new DockPanel { Margin = new Thickness(0, 0, 0, 20), Background = Brushes.Transparent };
-        var close = IconButton("", "Закрыть");
-        // The press must not reach the header, which would start dragging and take the mouse.
-        close.MouseLeftButtonDown += (_, e) => e.Handled = true;
-        close.MouseLeftButtonUp += (_, _) => DialogResult = false;
+        var close = Pressable("PillClose", Glyph("", 11.5), () => DialogResult = false);
+        close.ToolTip = "Закрыть";
+        close.VerticalAlignment = VerticalAlignment.Top;
+        AutomationProperties.SetName(close, "Закрыть");
         DockPanel.SetDock(close, Dock.Right);
         header.Children.Add(close);
         var titles = new StackPanel();
@@ -57,13 +56,9 @@ internal sealed class DictionaryEntryWindow : Window
             if (e.ButtonState == MouseButtonState.Pressed)
                 DragMove();
         };
-        body.Children.Add(header);
 
-        body.Children.Add(Caption("Писать как"));
-        replacement.SetResourceReference(StyleProperty, "RoundedField");
-        replacement.Tag = "Например: SparkSay";
         replacement.Text = to ?? "";
-        Field(replacement);
+        Field(replacement, "Писать как", "Например: SparkSay");
         replacement.KeyDown += (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -72,17 +67,16 @@ internal sealed class DictionaryEntryWindow : Window
                 e.Handled = true;
             }
         };
-        body.Children.Add(replacement);
 
-        body.Children.Add(Caption("Когда распознано как", 20));
-        body.Children.Add(chips);
-        newVariant.SetResourceReference(StyleProperty, "RoundedField");
-        newVariant.Tag = "Добавьте вариант и нажмите Enter";
-        Field(newVariant);
-        newVariant.Margin = new Thickness(0, 6, 0, 0);
+        // Tab stops at the variants once; the arrows go from one to the next.
+        KeyboardNavigation.SetTabNavigation(chips, KeyboardNavigationMode.Once);
+        KeyboardNavigation.SetDirectionalNavigation(chips, KeyboardNavigationMode.Contained);
+        Field(newVariant, "Когда распознано как", "Добавьте вариант и нажмите Enter");
+        newVariant.Margin = new Thickness(0, 8, 0, 0);
         newVariant.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Enter)
+            // With nothing typed, Enter goes on to the button that saves.
+            if (e.Key == Key.Enter && newVariant.Text.Trim().Length > 0)
             {
                 AddTyped();
                 e.Handled = true;
@@ -90,41 +84,49 @@ internal sealed class DictionaryEntryWindow : Window
             // Backspace in an empty field takes the last chip back for editing.
             else if (e.Key == Key.Back && newVariant.Text.Length == 0 && variants.Count > 0)
             {
-                var last = variants[^1];
-                Remove(last);
-                newVariant.Text = last;
-                newVariant.CaretIndex = last.Length;
+                Edit(variants[^1]);
                 e.Handled = true;
             }
         };
-        body.Children.Add(newVariant);
-        body.Children.Add(Muted("Регистр букв не важен. Нажмите на вариант, чтобы его поправить.", 12, new Thickness(2, 7, 0, 0)));
         problem.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
-        body.Children.Add(problem);
 
         var footer = new DockPanel { Margin = new Thickness(0, 24, 0, 0), LastChildFill = false };
-        if (to != null)
-        {
-            var delete = TextButton("Удалить замену");
-            ((TextBlock)delete.Child).Foreground = new SolidColorBrush(Color.FromRgb(0xC8, 0x4B, 0x3F));
-            delete.MouseLeftButtonUp += (_, _) =>
-            {
-                DeleteRequested = true;
-                DialogResult = true;
-            };
-            DockPanel.SetDock(delete, Dock.Left);
-            footer.Children.Add(delete);
-        }
-        var save = PillButton("Сохранить", primary: true);
-        save.MouseLeftButtonUp += (_, _) => Save();
-        var cancel = PillButton("Отмена", primary: false);
+        var save = Pressable("PrimaryPill", "Сохранить", Save);
+        save.IsDefault = true;
+        // Esc and a press both close the card with nothing changed.
+        var cancel = Pressable("Pill", "Отмена", () => { });
+        cancel.IsCancel = true;
         cancel.Margin = new Thickness(0, 0, 8, 0);
-        cancel.MouseLeftButtonUp += (_, _) => DialogResult = false;
         DockPanel.SetDock(save, Dock.Right);
         DockPanel.SetDock(cancel, Dock.Right);
         footer.Children.Add(save);
         footer.Children.Add(cancel);
-        body.Children.Add(footer);
+        if (to != null)
+        {
+            var delete = Pressable("Subtle", "Удалить замену", () =>
+            {
+                DeleteRequested = true;
+                DialogResult = true;
+            });
+            delete.FontWeight = FontWeights.SemiBold;
+            delete.Padding = new Thickness(10, 9, 10, 9);
+            // The words stand in line with those above; the fill under the mouse reaches out a little.
+            delete.Margin = new Thickness(-6, 0, 0, 0);
+            delete.SetResourceReference(ForegroundProperty, "Danger");
+            DockPanel.SetDock(delete, Dock.Left);
+            footer.Children.Add(delete);
+        }
+
+        // Only the variants scroll when there are more of them than the screen has room for.
+        var body = new Grid { Margin = new Thickness(26, 22, 26, 22) };
+        var room = new ScrollViewer { Content = chips, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+        foreach (var part in new UIElement[] { header, Caption("Писать как"), replacement, Caption("Когда распознано как", 20), room, newVariant,
+            Muted("Регистр букв не важен. Нажмите на вариант, чтобы его поправить.", 12, new Thickness(2, 7, 0, 0)), problem, footer })
+        {
+            body.RowDefinitions.Add(new RowDefinition { Height = part == room ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
+            Grid.SetRow(part, body.Children.Count);
+            body.Children.Add(part);
+        }
 
         var card = new Border
         {
@@ -142,26 +144,34 @@ internal sealed class DictionaryEntryWindow : Window
             Add(v);
         PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape)
-            {
-                DialogResult = false;
+            // Held down, Enter would add a variant and close the card in one go.
+            if (e.Key == Key.Enter && e.IsRepeat)
                 e.Handled = true;
+            else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                Save();
             }
         };
-        Loaded += (_, _) =>
+        // The card grows with the variants, never beyond the screen.
+        var screen = MainWindow.RoomFor(owner);
+        MaxHeight = screen.Height;
+        SizeChanged += (_, _) =>
         {
-            if (to == null)
-                replacement.Focus();
-            else
-                newVariant.Focus();
+            if (Top + ActualHeight > screen.Bottom)
+                Top = Math.Max(screen.Top, screen.Bottom - ActualHeight);
         };
+        Loaded += (_, _) => (to == null ? replacement : newVariant).Focus();
     }
 
-    private static void Field(TextBox box)
+    private static void Field(TextBox box, string name, string hint)
     {
+        box.SetResourceReference(StyleProperty, "RoundedField");
+        box.Tag = hint;
         box.FontSize = 14;
         box.Padding = new Thickness(11, 8, 11, 8);
         box.MinHeight = 38;
+        AutomationProperties.SetName(box, name);
     }
     private static TextBlock Caption(string text, double top = 0) =>
         new()
@@ -177,86 +187,18 @@ internal sealed class DictionaryEntryWindow : Window
         t.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
         return t;
     }
-
-    private static Border IconButton(string glyph, string tip)
+    private static IconGlyph Glyph(string sign, double size) => new() { Text = sign, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = size };
+    private static Button Pressable(string style, object content, Action act)
     {
-        // Text colour at reduced strength: visible on the card without drawing the eye.
-        var icon = new TextBlock
+        var button = new Button { Content = content };
+        button.SetResourceReference(StyleProperty, style);
+        button.Click += (_, e) =>
         {
-            Text = glyph,
-            FontFamily = new FontFamily("Segoe MDL2 Assets"),
-            FontSize = 11.5,
-            Opacity = .7,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
+            // A press of the ✕ inside a variant is not a press of the variant.
+            e.Handled = true;
+            act();
         };
-        icon.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
-        var b = new Border
-        {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(8),
-            Child = icon,
-            Cursor = Cursors.Hand,
-            ToolTip = tip,
-            VerticalAlignment = VerticalAlignment.Top,
-            Background = Brushes.Transparent
-        };
-        b.MouseEnter += (_, _) =>
-        {
-            b.SetResourceReference(Border.BackgroundProperty, "ButtonFill");
-            icon.Opacity = 1;
-        };
-        b.MouseLeave += (_, _) =>
-        {
-            b.Background = Brushes.Transparent;
-            icon.Opacity = .7;
-        };
-        return b;
-    }
-    private static Border TextButton(string text)
-    {
-        var b = new Border
-        {
-            Padding = new Thickness(4, 9, 4, 9),
-            Cursor = Cursors.Hand,
-            Background = Brushes.Transparent,
-            Child = new TextBlock { Text = text, FontSize = 13, FontWeight = FontWeights.SemiBold }
-        };
-        b.MouseEnter += (_, _) => b.Opacity = .75;
-        b.MouseLeave += (_, _) => b.Opacity = 1;
-        return b;
-    }
-    private static Border PillButton(string text, bool primary)
-    {
-        var label = new TextBlock
-        {
-            Text = text,
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        var b = new Border
-        {
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(18, 9, 18, 9),
-            Cursor = Cursors.Hand,
-            Child = label,
-            MinWidth = 96
-        };
-        if (primary)
-        {
-            b.SetResourceReference(Border.BackgroundProperty, "AccentFill");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
-        }
-        else
-        {
-            b.SetResourceReference(Border.BackgroundProperty, "ButtonFill");
-            label.SetResourceReference(TextBlock.ForegroundProperty, "Ink");
-        }
-        b.MouseEnter += (_, _) => b.Opacity = .88;
-        b.MouseLeave += (_, _) => b.Opacity = 1;
-        return b;
+        return button;
     }
 
     private void Add(string text)
@@ -264,54 +206,35 @@ internal sealed class DictionaryEntryWindow : Window
         if (variants.Contains(text, StringComparer.OrdinalIgnoreCase))
             return;
         variants.Add(text);
-        var label = new TextBlock
+        var remove = Pressable("VariantRemove", Glyph("", 8.5), () => Remove(text));
+        remove.ToolTip = "Убрать вариант";
+        AutomationProperties.SetName(remove, "Убрать вариант");
+        DockPanel.SetDock(remove, Dock.Right);
+        var row = new DockPanel();
+        row.Children.Add(remove);
+        row.Children.Add(new TextBlock
         {
             Text = text,
-            FontSize = 13.5,
             VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.IBeam,
-            ToolTip = "Нажмите, чтобы поправить"
-        };
-        var x = new TextBlock
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var chip = Pressable("Variant", row, () => Edit(text));
+        chip.Tag = text;
+        chip.ToolTip = text + "\nНажмите, чтобы поправить";
+        AutomationProperties.SetName(chip, text);
+        AutomationProperties.SetHelpText(chip, "Enter — поправить, Delete — убрать");
+        chip.KeyDown += (_, e) =>
         {
-            Text = "",
-            FontFamily = new FontFamily("Segoe MDL2 Assets"),
-            FontSize = 8.5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(9, 1, 0, 0),
-            Cursor = Cursors.Hand,
-            ToolTip = "Убрать вариант"
-        };
-        x.SetResourceReference(TextBlock.ForegroundProperty, "Muted");
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        row.Children.Add(label);
-        row.Children.Add(x);
-        var chip = new Border
-        {
-            CornerRadius = new CornerRadius(15),
-            Padding = new Thickness(12, 6, 11, 6),
-            Margin = new Thickness(0, 0, 6, 6),
-            Child = row,
-            Tag = text,
-            BorderThickness = new Thickness(1)
-        };
-        chip.SetResourceReference(Border.BackgroundProperty, "NavSelected");
-        chip.SetResourceReference(Border.BorderBrushProperty, "NavSelected");
-        chip.MouseEnter += (_, _) => chip.SetResourceReference(Border.BorderBrushProperty, "Accent");
-        chip.MouseLeave += (_, _) => chip.SetResourceReference(Border.BorderBrushProperty, "NavSelected");
-        x.MouseLeftButtonUp += (_, e) =>
-        {
-            Remove(text);
+            if (e.Key is not (Key.Delete or Key.Back))
+                return;
             e.Handled = true;
-        };
-        label.MouseLeftButtonUp += (_, _) =>
-        {
-            // Editing: the chip's text returns to the field; whatever was typed there is kept as a chip.
-            AddTyped();
+            int place = chips.Children.IndexOf(chip);
             Remove(text);
-            newVariant.Text = text;
-            newVariant.Focus();
-            newVariant.CaretIndex = text.Length;
+            if (chips.Children.Count == 0)
+                newVariant.Focus();
+            else
+                chips.Children[Math.Min(place, chips.Children.Count - 1)].Focus();
         };
         chips.Children.Add(chip);
         problem.Visibility = Visibility.Collapsed;
@@ -319,15 +242,25 @@ internal sealed class DictionaryEntryWindow : Window
     private void Remove(string text)
     {
         variants.RemoveAll(v => v.Equals(text, StringComparison.OrdinalIgnoreCase));
-        foreach (var chip in chips.Children.OfType<Border>().Where(c => text.Equals(c.Tag as string,
+        foreach (var chip in chips.Children.OfType<Button>().Where(c => text.Equals(c.Tag as string,
             StringComparison.OrdinalIgnoreCase)).ToList())
             chips.Children.Remove(chip);
+    }
+    // The chip's text returns to the field; whatever was typed there is kept as a chip.
+    private void Edit(string text)
+    {
+        AddTyped();
+        Remove(text);
+        newVariant.Text = text;
+        newVariant.Focus();
+        newVariant.CaretIndex = text.Length;
     }
     private void AddTyped()
     {
         foreach (var v in Split(newVariant.Text))
             Add(v);
         newVariant.Clear();
+        chips.Children.OfType<Button>().LastOrDefault()?.BringIntoView();
     }
 
     // Pasted lists still work: commas and semicolons separate variants.

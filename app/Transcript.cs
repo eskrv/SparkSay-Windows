@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 namespace SparkSay;
 
 internal sealed class Transcript
@@ -98,6 +99,39 @@ internal static class TranscriptDelivery
     internal const int FinalRetries = 3;
     internal static bool RetryFinal(int attempt, bool hasTarget, bool complete, bool failed) =>
         attempt < FinalRetries && hasTarget && !complete && !failed;
+    // The words of `text` that were not in `previous`: where each begins and how long it is.
+    // A word that only gained a comma or a capital letter is not a new one.
+    internal static List<(int At, int Length)> NewWords(string previous, string text)
+    {
+        static List<(int At, int Length, string Letters)> Words(string s) => Regex.Matches(s, @"\S+")
+            .Select(m => (m.Index, m.Length, string.Concat(m.Value.Where(char.IsLetterOrDigit)).ToLowerInvariant())).ToList();
+        var before = Words(previous);
+        var now = Words(text);
+        int same = 0, end = 0, shorter = Math.Min(before.Count, now.Count);
+        while (same < shorter && before[same].Letters == now[same].Letters)
+            same++;
+        while (end < shorter - same && before[^(end + 1)].Letters == now[^(end + 1)].Letters)
+            end++;
+        // Between them, the longest run of words both have in the same order.
+        int rows = before.Count - same - end, columns = now.Count - same - end;
+        var common = new int[rows + 1, columns + 1];
+        for (int i = rows - 1; i >= 0; i--)
+            for (int j = columns - 1; j >= 0; j--)
+                common[i, j] = before[same + i].Letters == now[same + j].Letters
+                    ? common[i + 1, j + 1] + 1
+                    : Math.Max(common[i + 1, j], common[i, j + 1]);
+        var added = new List<(int, int)>();
+        for (int i = 0, j = 0; j < columns;)
+        {
+            if (i < rows && before[same + i].Letters == now[same + j].Letters)
+                (i, j) = (i + 1, j + 1);
+            else if (i < rows && common[i + 1, j] >= common[i, j + 1])
+                i++;
+            else
+                added.Add((now[same + j].At, now[same + j++].Length));
+        }
+        return added;
+    }
     internal static string? Next(string delivered, string stable, string committed)
     {
         // Hypotheses may only append whole words. Corrections wait for a committed segment.
@@ -127,7 +161,7 @@ internal sealed class LiveRevisionPolicy
         var next = stable.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         // If an earlier word changed, a unique unchanged two-word anchor at the
         // visible end lets new speech flow without selecting the earlier phrase.
-        // End() still reconciles the complete final transcript.
+        // The finished dictation still replaces the whole text with the final transcript.
         if (previous.Length >= 3 && next.Length > previous.Length &&
             !next.Take(previous.Length).SequenceEqual(previous))
         {

@@ -391,9 +391,10 @@ internal sealed class GlobalHotkey : IDisposable
             {
                 candidate = new DedicatedCtrlKey(source.Dispatcher, controller.DedicatedEdge);
             }
-            catch
+            catch (Exception ex)
             {
-                setupError = "Right Ctrl could not be reserved.";
+                DeliveryLog.Write("hotkey:hook-failed " + ex.GetType().Name);
+                setupError = "Не удалось занять правый Ctrl. Выберите другую клавишу.";
                 return false;
             }
         }
@@ -403,9 +404,10 @@ internal sealed class GlobalHotkey : IDisposable
             {
                 chordCandidate = new ModifierChordKey(chord, source.Dispatcher, ChordSignalled);
             }
-            catch
+            catch (Exception ex)
             {
-                setupError = "Не удалось отслеживать сочетание.";
+                DeliveryLog.Write("hotkey:hook-failed " + ex.GetType().Name);
+                setupError = "Не удалось отслеживать сочетание. Выберите другое.";
                 return false;
             }
         }

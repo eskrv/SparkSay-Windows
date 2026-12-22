@@ -14,6 +14,8 @@ try
     var settings = UserSettings.Load(preferences);
     Require(settings.Effect == "Lightning" && !settings.LaunchAtLogin && settings.KeepHistory && !settings.InsertAfterDictation,
         "Defaults");
+    Require(!settings.Unread && settings.LearnCorrections && settings.AutoUpdateCheck,
+        "a first run without a file keeps the normal defaults");
     settings.Language = "ru";
     settings.InsertAfterDictation = true;
     settings.EffectOpacity = 0.4;
@@ -37,18 +39,39 @@ try
     Require(settings.ApplyDictionary("Спарк Сей, Котёнок, кот. красный кот") == "SparkSay, Котёнок, cat. red cat",
         "Whole-word, case-insensitive, longest rule, nonrecursive");
     File.WriteAllText(preferences, "{");
-    Require(UserSettings.Load(preferences).Language == "", "Corrupt settings fallback");
+    var damaged = UserSettings.Load(preferences);
+    Require(damaged.Language == "", "Corrupt settings fallback");
+    Require(damaged.Damaged && !damaged.Unread, "damaged settings say so: the window tells the user");
+    Require(!damaged.KeepHistory && !damaged.LearnCorrections && !damaged.AutoUpdateCheck,
+        "a damaged preferences file is not a first run");
     Require(File.ReadAllText(preferences + ".bad") == "{", "Corrupt settings kept beside the defaults");
+    // A second damaged file does not replace the copy of the first one.
+    File.WriteAllText(preferences, "{{");
+    UserSettings.Load(preferences);
+    Require(File.ReadAllText(preferences + ".bad") == "{" && Directory.GetFiles(folder, "settings.json*.bad").Any(f => File.ReadAllText(f) == "{{"),
+        "each damaged settings file is kept");
+    File.WriteAllText(preferences, "null");
+    Require(!UserSettings.Load(preferences).KeepHistory, "a null settings file must not enable history");
     {
         // Settings that could not be read (another program holds the file) are not
         // replaced by defaults: nothing is written until a start reads them.
         var held = Path.Combine(folder, "held.json");
-        new UserSettings { Hotkey = "Alt+F9", Dictionary = [new("гитхаб", "GitHub")] }.Save(held);
+        new UserSettings
+        {
+            Hotkey = "Alt+F9",
+            Dictionary = [new("гитхаб", "GitHub")],
+            KeepHistory = false,
+            LearnCorrections = false,
+            AutoUpdateCheck = false
+        }.Save(held);
         var original = File.ReadAllText(held);
         UserSettings blind;
         using (new FileStream(held, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             blind = UserSettings.Load(held);
         Require(blind.Unread && blind.Hotkey == "Ctrl+Shift+Space", "a held settings file loads as defaults and says so");
+        Require(!blind.KeepHistory, "a locked settings file must not enable the journal");
+        Require(!blind.LearnCorrections && !blind.AutoUpdateCheck,
+            "a locked settings file must not enable learning or automatic update checks");
         bool refused = false;
         try
         {
@@ -61,6 +84,9 @@ try
         Require(refused && File.ReadAllText(held) == original, "defaults are not written over settings that could not be read");
         var next = UserSettings.Load(held);
         Require(!next.Unread && next.Hotkey == "Alt+F9" && next.Dictionary.Count == 1, "the next start reads them");
+        Require(!next.KeepHistory && !next.LearnCorrections && !next.AutoUpdateCheck,
+            "the original choices survive a restart after a read failure");
+        next.KeepHistory = next.LearnCorrections = next.AutoUpdateCheck = true;
         next.EffectOpacity = 0.5;
         next.Save(held);
         Require(UserSettings.Load(held).EffectOpacity == 0.5, "and saving works again");
@@ -75,6 +101,8 @@ try
         var patient = UserSettings.Load(held);
         release.Wait();
         Require(!patient.Unread && patient.Hotkey == "Alt+F9", "a briefly held file is read on a retry");
+        Require(patient.KeepHistory && patient.LearnCorrections && patient.AutoUpdateCheck,
+            "a successful retry honours the user's enabled settings");
 
         var counted = Path.Combine(folder, "held-stats.json");
         var before = new DictationStatistics();
@@ -100,6 +128,8 @@ try
         File.WriteAllText(huge, new string(' ', 4 * 1024 * 1024) + "{}");
         var fresh = UserSettings.Load(huge);
         Require(!fresh.Unread && new FileInfo(huge + ".bad").Length == new FileInfo(huge).Length, "an oversized file is kept beside the defaults");
+        Require(!fresh.KeepHistory && !fresh.LearnCorrections && !fresh.AutoUpdateCheck,
+            "an oversized settings file cannot opt the user back in");
         fresh.Save(huge);
         Require(new FileInfo(huge).Length < 4096, "and then replaced");
     }
@@ -133,6 +163,48 @@ try
         Require(Learn(lead + "совсем другой текст") == "", "a rewrite teaches nothing");
         Require(Learn(lead + "я пишу в вижуал студио про гитхаб и кота") == "", "unchanged");
         Require(Learn("") == "", "field cleared (message sent)");
+    }
+    {
+        // Ordinary edits are not recognition errors: a short word, or a word from the same
+        // alphabet that is only somewhat alike, must not become a rule for every dictation.
+        string Taught(string said, string corrected) => string.Join("; ",
+            CorrectionLearner.Find(said, 0, said.Length, corrected).Select(x => x.From + "→" + x.To));
+        foreach (var (from, to) in new[] { ("мы", "вы"), ("это", "эта"), ("не", "ни"), ("дом", "дым"), ("за", "на"), ("дела", "дело"), ("кошка", "ложка") })
+            Require(Taught($"завтра {from} будет", $"завтра {to} будет") == "", $"{from} → {to} is an ordinary edit: " + Taught($"завтра {from} будет", $"завтра {to} будет"));
+        Require(Taught("пишу на яве код", "пишу на Java код") == "яве→Java", "a short word in another alphabet is learned: " + Taught("пишу на яве код", "пишу на Java код"));
+        Require(Taught("ставлю кубернетис снова", "ставлю кубернетес снова") == "кубернетис→кубернетес", "a close spelling is noticed");
+        Require(Taught("Кубернетис снова", "Кубернетес снова") == "кубернетис→кубернетес", "the capital of a sentence start is not part of the rule");
+        Require(Taught("еду в петербурк завтра", "еду в Петербург завтра") == "петербурк→Петербург", "a capital the user typed is kept");
+
+        // Another alphabet teaches at once; the same alphabet needs the same fix twice.
+        var memory = new CorrectionMemory();
+        List<(string From, string To)> name = [("спарк", "Spark")], spelling = [("кубернетис", "кубернетес")];
+        Require(memory.Confirm(name).Count == 1, "a name in another alphabet becomes a rule at once");
+        Require(memory.Confirm(spelling).Count == 0 && memory.Confirm(spelling).Count == 1, "a spelling becomes a rule when fixed the same way twice");
+        memory.Reject(name);
+        Require(memory.Confirm(name).Count == 0 && memory.Confirm(name).Count == 0, "a rule the user took back is not offered again");
+    }
+    {
+        // Taking a learned rule back leaves later changes to the dictionary alone.
+        var words = new UserSettings { Dictionary = [new("спарк", "Старое"), new("кот", "cat")] };
+        var change = words.Learn([("спарк", "Spark"), ("гитхаб", "GitHub"), ("кот", "cat")]);
+        Require(change.Added.Count == 2 && words.ApplyDictionary("спарк гитхаб кот") == "Spark GitHub cat", "learned rules apply");
+        words.Dictionary.Add(new("вижуал", "Visual"));
+        words.Dictionary.RemoveAll(r => r.From == "кот");
+        words.Unlearn(change);
+        Require(words.ApplyDictionary("спарк гитхаб кот вижуал") == "Старое гитхаб кот Visual", "undo: " + words.ApplyDictionary("спарк гитхаб кот вижуал"));
+        // A rule edited since then belongs to the user.
+        change = words.Learn([("гитхаб", "GitHub")]);
+        words.Dictionary = words.Dictionary.Select(r => r.From == "гитхаб" ? new ReplacementRule("гитхаб", "GitHub Inc") : r).ToList();
+        words.Unlearn(change);
+        Require(words.ApplyDictionary("гитхаб") == "GitHub Inc", "an edited rule survives the undo");
+        words.Dictionary = [new("кубернетис", "кубернетес", Learned: true), new("энпиэм", "npm")];
+        Require(words.ApplyDictionary("Кубернетис и кубернетис. Энпиэм") == "Кубернетес и кубернетес. npm",
+            "a learned rule follows the capital of the sentence, a typed one is used as written: " + words.ApplyDictionary("Кубернетис и кубернетис. Энпиэм"));
+        // An empty replacement removes the word together with the space before it.
+        words.Dictionary = [new("короче", ""), new("ну", "")];
+        Require(words.ApplyDictionary("привет короче как дела") == "привет как дела", "removed word: [" + words.ApplyDictionary("привет короче как дела") + "]");
+        Require(words.ApplyDictionary("короче привет, ну, как дела короче.") == "привет, как дела.", "removed at the edges: [" + words.ApplyDictionary("короче привет, ну, как дела короче.") + "]");
     }
     {
         // When a correction counts: it must begin within the window, then settle.
@@ -209,6 +281,41 @@ try
     Require(new FileInfo(journal).Length <= 4 * 1024 * 1024, "journal byte cap");
     var restored = LocalHistory.Load(journal);
     Require(restored.Count > 0 && restored[0].Text == big[0].Text && LocalHistory.Error == null, "retain latest history");
+    {
+        // A journal another program holds for a moment is not a damaged journal.
+        LocalHistory.Save([new(DateTimeOffset.UtcNow, "раньше")], journal);
+        using (new FileStream(journal, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            Require(LocalHistory.Load(journal).Count == 0 && LocalHistory.Error != null && !LocalHistory.Damaged,
+                "a held journal is reported as unread, not as damaged");
+        // Phrases dictated meanwhile join what the file holds once it can be read.
+        List<HistoryItem> current = [new(DateTimeOffset.UtcNow, "сейчас")];
+        LocalHistory.Save(current, journal);
+        Require(current.Select(i => i.Text).SequenceEqual(["сейчас", "раньше"]) && LocalHistory.Error == null, "the unread phrases are kept: " + string.Join(",", current.Select(i => i.Text)));
+        Require(LocalHistory.Load(journal).Count == 2, "and written together");
+        var hold = new FileStream(journal, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var release = Task.Run(async () =>
+        {
+            await Task.Delay(300);
+            hold.Dispose();
+        });
+        Require(LocalHistory.Load(journal).Count == 2 && LocalHistory.Error == null, "a briefly held journal is read on a retry");
+        release.Wait();
+        File.WriteAllText(journal, "{");
+        LocalHistory.Load(journal);
+        Require(LocalHistory.Damaged, "a journal that cannot be understood is damaged");
+        bool refused = false;
+        try
+        {
+            LocalHistory.Save(current, journal);
+        }
+        catch (IOException)
+        {
+            refused = true;
+        }
+        Require(refused && File.ReadAllText(journal) == "{", "a damaged journal is not written over");
+        File.WriteAllText(journal, "[]");
+        LocalHistory.Load(journal);
+    }
     File.Delete(journal);
     // The bundled base model: a wrong file is never copied; a good one fills the data folder.
     var bundle = Path.Combine(folder, "bundle");
@@ -265,6 +372,43 @@ try
         var stalled = ModelFiles.Fetch(silent, fetched, "model.gz", Hex(compressed), Hex(model), 100_000, patience, default);
         Require(await Task.WhenAny(stalled, Task.Delay(5000)) == stalled && stalled.IsCanceled && !File.Exists(fetched),
             "a model download that stops arriving is given up");
+    }
+    // Errors: SparkSay's own say in Russian what to do; those of .NET are in English.
+    {
+        foreach (var own in new[] { "Журнал занят другой программой.", "Скачайте модель TinyASR" })
+        {
+            Require(Failure.Text(new IOException(own)) == own, "an error of SparkSay's own is shown as it is");
+            Require(Failure.Text(new InvalidOperationException(own, new TimeoutException())) == own
+                && Failure.Text(new AggregateException(new InvalidOperationException(own))) == own, "so it is with a cause or inside another error");
+        }
+        static IOException Windows(int code) => new("The process cannot access the file 'C:\\x.json'.", unchecked((int)0x80070000) | code);
+        var foreign = new Exception[]
+        {
+            new HttpRequestException("Этот хост неизвестен. (example.com:443)", new System.Net.Sockets.SocketException(11001)),
+            new HttpRequestException(HttpRequestError.Unknown, "Response status code does not indicate success", null, System.Net.HttpStatusCode.NotFound),
+            new HttpIOException(HttpRequestError.ResponseEnded),
+            new IOException("Unable to read data from the transport connection", new System.Net.Sockets.SocketException(10054)),
+            new TaskCanceledException(),
+            new UnauthorizedAccessException("Access to the path 'C:\\x.json' is denied."),
+            Windows(32),
+            Windows(33),
+            Windows(39),
+            Windows(112),
+            new OutOfMemoryException(),
+            new DllNotFoundException("Unable to load DLL 'tinyasr.dll' or one of its dependencies"),
+            new TypeInitializationException("Native", new DllNotFoundException())
+        };
+        foreach (var error in foreign)
+        {
+            var told = Failure.Text(error);
+            Require(!told.Replace("SparkSay", "").Any(char.IsAsciiLetter) && !told.StartsWith("Неожиданная", StringComparison.Ordinal),
+                $"a usual error is told in Russian: {error.GetType().Name} \"{told}\"");
+        }
+        Require(Failure.Text(foreign[0]) == Failure.Text(foreign[2]) && Failure.Text(foreign[1]).Contains("404"),
+            "a server that answers with an error is not a lost connection");
+        Require(Failure.Text(Windows(32)) != Failure.Text(Windows(112)), "a busy file is not a full disk");
+        Require(Failure.Text(new InvalidOperationException("Sequence contains no elements")) == "Неожиданная ошибка: Sequence contains no elements",
+            "anything else is shown as unexpected");
     }
     // Starting at sign-in: a Task Scheduler task of the user's own, under a test name, and
     // registry keys of the test's own, so the real autostart is not touched.

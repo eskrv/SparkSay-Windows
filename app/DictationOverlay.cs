@@ -12,15 +12,25 @@ namespace SparkSay;
 /// </summary>
 internal sealed class DictationOverlay : IDisposable
 {
+    private const string Speak = "Говорите…";
+    // The line of speech never holds more characters than this, however narrow they are.
+    private const int LineCharacters = 160, MessageLines = 3;
+    // What the line has inside its box: 440 without the padding and the border.
+    private const double LineRoom = 440 - 2 * 15 - 2 * 1;
+    // An ordinary microphone opens sooner; a slower one is worth a word to the user.
+    private static readonly TimeSpan SlowMicrophone = TimeSpan.FromMilliseconds(250);
     private readonly OverlayWindow panel;
     private readonly WaveVisual wave = new();
     private readonly System.Windows.Controls.TextBlock transcript = new();
     private readonly System.Windows.Controls.Border transcriptBox;
     private readonly System.Windows.Controls.Border waveBox;
-    private readonly DispatcherTimer hideTimer;
+    private readonly DispatcherTimer hideTimer, openTimer;
     private readonly WordEffects effects = new();
     private ScreenRect workArea;
+    private string heard = "";
     private bool recording;
+    // The dictation has begun and its microphone is not open yet.
+    private bool opening;
     private bool processing;
     private bool showText;
     private bool showWave;
@@ -86,6 +96,14 @@ internal sealed class DictationOverlay : IDisposable
             hideTimer.Stop();
             panel.Hide();
         };
+        openTimer = new DispatcherTimer { Interval = SlowMicrophone };
+        openTimer.Tick += (_, _) =>
+        {
+            openTimer.Stop();
+            Say("Включаю микрофон…");
+            if (!showText)
+                Arrange(withWave: false, withText: true);
+        };
         // Prepare the word effects while the application is idle, not during the first word.
         panel.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
@@ -94,28 +112,45 @@ internal sealed class DictationOverlay : IDisposable
         }));
     }
 
-    internal void Begin(bool top, bool showText, bool showWave = true)
+    // listening: false while the microphone is still being opened; Listening() follows.
+    internal void Begin(bool top, bool showText, bool showWave = true, bool listening = true)
     {
         panel.Dispatcher.VerifyAccess();
         if (disposed)
             return;
-        hideTimer.Stop();
+        Settle();
         effects.Clear();
         this.showText = showText;
         this.showWave = showWave || !showText;
         topEdge = top;
         recording = true;
-        processing = false;
-        transcript.Text = "Говорите…";
-        transcriptBox.Visibility = showText ? Visibility.Visible : Visibility.Collapsed;
-        waveBox.Visibility = this.showWave ? Visibility.Visible : Visibility.Collapsed;
-        transcriptBox.Margin = new Thickness(0, this.showWave ? 6 : 0, 0, 0);
+        opening = !listening;
+        heard = "";
+        Say(Speak);
+        // Speaking now would be too early, so the invitation is only hinted at.
+        if (opening)
+        {
+            transcript.Opacity = .5;
+            openTimer.Start();
+        }
         wave.Reset();
         workArea = OverlayWindow.ForegroundWorkArea();
-        double height = 16 + (this.showWave ? 38 : 0) + (showText ? 32 : 0) + (this.showWave && showText ? 6 : 0);
-        panel.ShowOn(workArea, top, showText ? 476 : 172, height);
+        Arrange(this.showWave, showText);
         if (this.showWave)
             wave.Start();
+    }
+
+    // The microphone is open: what is said from now on is heard.
+    internal void Listening()
+    {
+        panel.Dispatcher.VerifyAccess();
+        if (disposed || !opening)
+            return;
+        opening = false;
+        openTimer.Stop();
+        Say(Speak);
+        if (!showText)
+            Arrange(showWave, withText: false);
     }
 
     internal void Update(string text, float level)
@@ -124,19 +159,16 @@ internal sealed class DictationOverlay : IDisposable
         if (!recording || processing || disposed)
             return;
         wave.Level = Math.Clamp(float.IsFinite(level) ? level : 0, 0, 1);
-        if (showText)
-        {
-            // Keep the current end of a long utterance visible.
-            var compact = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-            if (compact.Length > 76)
-            {
-                int from = compact.IndexOf(' ', compact.Length - 76);
-                compact = "… " + compact[(from >= 0 && from < compact.Length - 1 ? from + 1 : compact.Length - 76)..];
-            }
-            var displayed = string.IsNullOrWhiteSpace(compact) ? "Говорите…" : compact;
-            if (transcript.Text != displayed)
-                transcript.Text = displayed;
-        }
+        if (!showText || text == heard)
+            return;
+        heard = text;
+        var words = string.Join(" ", text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (words.Length > 0)
+            // Only an open microphone hears words.
+            Listening();
+        else if (opening)
+            return;
+        Say(words.Length > 0 ? Newest(words) : Speak);
     }
 
     internal void Flight(string word, Point destinationPixels, string effect, double opacity = 0.8, double size = 1)
@@ -153,13 +185,12 @@ internal sealed class DictationOverlay : IDisposable
             if (!next.Contains(destinationPixels))
                 return;
             workArea = next;
-            double height = 16 + (showWave ? 38 : 0) + (showText ? 32 : 0) + (showWave && showText ? 6 : 0);
-            panel.ShowOn(workArea, topEdge, showText ? 476 : 172, height);
+            Arrange(waveBox.Visibility == Visibility.Visible, transcriptBox.Visibility == Visibility.Visible);
             panel.UpdateLayout();
         }
         try
         {
-            FrameworkElement source = showText ? transcriptBox : waveBox;
+            FrameworkElement source = transcriptBox.IsVisible ? transcriptBox : waveBox;
             var origin = source.PointToScreen(new Point(source.ActualWidth * 0.5, source.ActualHeight * 0.5));
             effects.Fly(workArea, origin, destinationPixels, word, effect, opacity, size, VisualTreeHelper.GetDpi(source).DpiScaleX);
         }
@@ -171,11 +202,11 @@ internal sealed class DictationOverlay : IDisposable
         panel.Dispatcher.VerifyAccess();
         if (disposed || !recording)
             return;
-        processing = true;
-        wave.Stop();
-        wave.Level = 0;
-        transcript.Text = "Обработка…";
-        transcriptBox.Visibility = Visibility.Visible;
+        Settle();
+        recording = processing = true;
+        Say("Обработка…");
+        // Where only the wave is wanted, the line takes its place.
+        Arrange(showWave && showText, withText: true);
     }
 
     internal void End(string? message = null, TimeSpan? hold = null)
@@ -183,32 +214,112 @@ internal sealed class DictationOverlay : IDisposable
         panel.Dispatcher.VerifyAccess();
         if (disposed)
             return;
-        recording = false;
-        processing = false;
-        wave.Stop();
-        hideTimer.Stop();
+        Settle();
         if (string.IsNullOrWhiteSpace(message) || !panel.IsVisible)
             panel.Hide();
         else
+            Tell(message, hold);
+    }
+
+    // A short message, also while the panel is hidden: why a dictation did not begin.
+    internal void Notice(bool top, string message, TimeSpan? hold = null)
+    {
+        panel.Dispatcher.VerifyAccess();
+        if (disposed || string.IsNullOrWhiteSpace(message))
+            return;
+        Settle();
+        topEdge = top;
+        workArea = OverlayWindow.ForegroundWorkArea();
+        Tell(message, hold ?? TimeSpan.FromMilliseconds(2500));
+    }
+
+    // No dictation is shown any more, and nothing waits to change the panel.
+    private void Settle()
+    {
+        recording = processing = opening = false;
+        openTimer.Stop();
+        hideTimer.Stop();
+        wave.Stop();
+    }
+
+    // One line; what does not fit has been left out by the caller.
+    private void Say(string line)
+    {
+        transcript.TextWrapping = TextWrapping.NoWrap;
+        transcript.Opacity = 1;
+        if (transcript.Text != line)
+            transcript.Text = line;
+    }
+
+    // A message has as many lines as it needs, and then goes away.
+    private void Tell(string message, TimeSpan? hold)
+    {
+        double line = LineSize("Щ").Height;
+        Say(message);
+        transcript.TextWrapping = TextWrapping.Wrap;
+        transcript.MaxHeight = Math.Ceiling(line * MessageLines);
+        waveBox.Visibility = Visibility.Collapsed;
+        transcriptBox.Visibility = Visibility.Visible;
+        transcriptBox.Margin = new Thickness(0);
+        transcript.Measure(new Size(LineRoom, double.PositiveInfinity));
+        double height = transcript.DesiredSize.Height;
+        // The padding and border of the line's box, 14, and the room around it, 16.
+        Place(476, 16 + Math.Max(32, Math.Ceiling(height + 14)));
+        hideTimer.Interval = hold ?? TimeSpan.FromMilliseconds(height > line * 1.5 ? 3000 : 1500);
+        hideTimer.Start();
+    }
+
+    private void Arrange(bool withWave, bool withText)
+    {
+        waveBox.Visibility = withWave ? Visibility.Visible : Visibility.Collapsed;
+        transcriptBox.Visibility = withText ? Visibility.Visible : Visibility.Collapsed;
+        transcriptBox.Margin = new Thickness(0, withWave ? 6 : 0, 0, 0);
+        // With text the window has room for the longest line, so it stays put while words come in.
+        Place(withText ? 476 : 172, 16 + (withWave ? 38 : 0) + (withText ? 32 : 0) + (withWave && withText ? 6 : 0));
+    }
+
+    // Stays at the same edge of the same monitor. That monitor may have been disconnected
+    // or its taskbar moved since the panel was shown, so its room is read again.
+    private void Place(double width, double height)
+    {
+        workArea = OverlayWindow.WorkAreaAt(new Point((workArea.Left + workArea.Right) / 2.0, (workArea.Top + workArea.Bottom) / 2.0));
+        panel.ShowOn(workArea, topEdge, width, height);
+    }
+
+    // The end of a long utterance: the words just said are the ones to check.
+    private string Newest(string words)
+    {
+        if (words.Length <= LineCharacters && LineSize(words).Width <= LineRoom)
+            return words;
+        int from = Math.Max(0, words.Length - LineCharacters);
+        while (words.IndexOf(' ', from) is var space && space >= 0)
         {
-            transcript.Text = message;
-            transcriptBox.Visibility = Visibility.Visible;
-            waveBox.Visibility = Visibility.Collapsed;
-            transcriptBox.Margin = new Thickness(0);
-            // Keep the panel at the same edge rather than causing a focus change.
-            panel.ShowOn(workArea, topEdge, 476, 52);
-            hideTimer.Interval = hold ?? TimeSpan.FromMilliseconds(1500);
-            hideTimer.Start();
+            from = space + 1;
+            var rest = "… " + words[from..];
+            if (LineSize(rest).Width <= LineRoom)
+                return rest;
         }
+        // The last word alone is too long.
+        while (from < words.Length - 1 && LineSize("…" + words[from..]).Width > LineRoom)
+            from++;
+        return "…" + words[(char.IsLowSurrogate(words[from]) ? from + 1 : from)..];
+    }
+
+    private Size LineSize(string text)
+    {
+        var line = new FormattedText(text, System.Globalization.CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            new Typeface(transcript.FontFamily, transcript.FontStyle, transcript.FontWeight, transcript.FontStretch),
+            transcript.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(transcript).PixelsPerDip);
+        // Rounded up: a line that is a hair too long would lose its last word.
+        return new Size(Math.Ceiling(line.WidthIncludingTrailingWhitespace) + 1, line.Height);
     }
 
     public void Dispose()
     {
         if (disposed)
             return;
+        Settle();
         disposed = true;
-        hideTimer.Stop();
-        wave.Stop();
         effects.Dispose();
         panel.Close();
     }
@@ -510,10 +621,9 @@ internal sealed class OverlayWindow : Window
         return IntPtr.Zero;
     }
 
-    internal static ScreenRect ForegroundWorkArea()
-    {
-        return ReadWorkArea(MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest));
-    }
+    internal static ScreenRect ForegroundWorkArea() => WorkAreaOf(GetForegroundWindow());
+
+    internal static ScreenRect WorkAreaOf(IntPtr hwnd) => ReadWorkArea(MonitorFromWindow(hwnd, MonitorDefaultToNearest));
 
     internal static ScreenRect WorkAreaAt(Point pixels) =>
         ReadWorkArea(MonitorFromPoint(new NativePoint

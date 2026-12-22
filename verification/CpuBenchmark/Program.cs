@@ -47,7 +47,7 @@ foreach (var path in args)
             lastPreview = preview;
             lastChange = now;
         }
-        using (var json = System.Text.Json.JsonDocument.Parse(a.LastEventJson))
+        using (var json = System.Text.Json.JsonDocument.Parse(a.LastEvents))
         {
             foreach (var evt in json.RootElement.EnumerateArray())
             {

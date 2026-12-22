@@ -1,0 +1,31 @@
+# Builds SparkSay and runs the checks that need neither a microphone nor a screen somebody
+# uses. Nothing is published from here.
+name: Checks
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'windows-appcast.json*']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: ./tools/build.ps1
+      - name: Download the base model and load it
+        run: dotnet run --project verification/ModelDownloadSmoke
+      - name: Checks
+        run: ./verification/run-all.ps1 -Unattended
+      - name: The folder people unpack
+        run: ./tools/package.ps1 -Output release/SparkSay-check

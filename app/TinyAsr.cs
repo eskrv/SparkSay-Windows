@@ -12,9 +12,14 @@ internal sealed class TinyAsr : IDisposable
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr tinyasr_session_new(IntPtr model, [MarshalAs(UnmanagedType.LPUTF8Str)] string language, [MarshalAs(UnmanagedType.LPUTF8Str)] string startLanguage, IntPtr clock, uint beam, int lowCpu);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr tinyasr_session_push(IntPtr session, float[] pcm, nuint length);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern IntPtr tinyasr_session_finish(IntPtr session);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern void tinyasr_session_abort(IntPtr session);
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern nuint tinyasr_session_kept(IntPtr session);
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)] private static extern void tinyasr_session_free(IntPtr session);
     private IntPtr model, session;
     private bool reusable;
+    // Keeps Abort, on any thread, away from a session that Dispose is freeing. Never held while recognising.
+    private readonly object sessionGate = new();
+    private volatile bool aborted;
     private static readonly object CacheGate = new();
     private static IntPtr cached;
     private static long expires;
@@ -70,10 +75,17 @@ internal sealed class TinyAsr : IDisposable
         var error = new byte[1024];
         var loaded = tinyasr_load(a, (nuint)a.Length, v, (nuint)v.Length, error, (nuint)error.Length);
         if (loaded == IntPtr.Zero)
-            throw new InvalidOperationException(Encoding.UTF8.GetString(error).TrimEnd('\0'));
+        {
+            // The engine gives its reason in English: that is for the journal, not for the user.
+            DeliveryLog.Write("recognition:model-load-failed " + Encoding.UTF8.GetString(error).TrimEnd('\0'));
+            throw new InvalidOperationException("Модель TinyASR не загрузилась. Скачайте её заново в настройках.");
+        }
         return loaded;
     }
     internal Transcript Transcript { get; } = new();
+    // For the checks in verification/: the last call's events as they came, and the audio the engine holds.
+    internal string LastEvents { get; private set; } = "[]";
+    internal int KeptSamples => (int)tinyasr_session_kept(session);
     internal TinyAsr(string language)
     {
         model = RentModel();
@@ -100,19 +112,45 @@ internal sealed class TinyAsr : IDisposable
         reusable = true;
         return Transcript.Final;
     }
-    private void Consume(IntPtr pointer) => Transcript.Consume(Marshal.PtrToStringUTF8(pointer) ?? throw new InvalidOperationException("Ошибка распознавания"));
+    // Stops recognition from any thread: a Push or Finish running elsewhere ends soon, and it
+    // and every later one throw OperationCanceledException. Harmless when repeated or after Dispose.
+    internal void Abort()
+    {
+        lock (sessionGate)
+        {
+            aborted = true;
+            if (session != IntPtr.Zero)
+                tinyasr_session_abort(session);
+        }
+    }
+    private void Consume(IntPtr pointer)
+    {
+        if (aborted)
+            throw new OperationCanceledException("Распознавание остановлено");
+        if (pointer == IntPtr.Zero)
+        {
+            DeliveryLog.Write("recognition:no-result");
+            throw new InvalidOperationException("Ошибка распознавания");
+        }
+        LastEvents = Marshal.PtrToStringUTF8(pointer)!;
+        Transcript.Consume(LastEvents);
+    }
     public void Dispose()
     {
-        if (session != IntPtr.Zero)
+        IntPtr ended;
+        lock (sessionGate)
         {
-            tinyasr_session_free(session);
+            ended = session;
             session = IntPtr.Zero;
         }
+        if (ended != IntPtr.Zero)
+            tinyasr_session_free(ended);
         if (model != IntPtr.Zero)
         {
             lock (CacheGate)
             {
-                if (reusable && cached == IntPtr.Zero)
+                // Stopping a session leaves the model intact, so the next dictation can take it.
+                if ((reusable || aborted) && cached == IntPtr.Zero)
                 {
                     cached = model;
                     expires = Environment.TickCount64 + IdleMilliseconds;

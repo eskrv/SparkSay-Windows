@@ -9,85 +9,6 @@ class DesktopSmoke
     [STAThread]
     static int Main(string[] args)
     {
-        if (args.Contains("--fallback-policy"))
-        {
-            if (!DesktopTarget.PasteFallback.Eligible(false, false, "", true))
-                throw new Exception("No-write case rejected");
-            if (DesktopTarget.PasteFallback.Eligible(true, false, "", true)
-                || DesktopTarget.PasteFallback.Eligible(false, true, "", true)
-                || DesktopTarget.PasteFallback.Eligible(false, false, "already written", true)
-                || DesktopTarget.PasteFallback.Eligible(false, false, "", false))
-                throw new Exception("Unsafe fallback");
-            if (!DesktopTarget.PasteFallback.IsSupported("WoW") || DesktopTarget.PasteFallback.IsSupported("notepad"))
-                throw new Exception("Unsupported target accepted");
-            Console.WriteLine("Fallback policy: PASS");
-            // A browser editor may expose its empty-field hint as text; it vanishes on the first keystroke.
-            if (!DesktopTarget.IsVanishedPlaceholder("Сообщение\n", 0, 0, "Привет", "Привет", 6)
-                || !DesktopTarget.IsVanishedPlaceholder("Ask anything", 0, 0, "Hi there", "Hi there", 8))
-                throw new Exception("Vanished placeholder was not recognized");
-            if (DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "ПриветСообщение", 15)
-                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "Привет", 5)
-                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 3, 3, "Привет", "Привет", 6)
-                || DesktopTarget.IsVanishedPlaceholder("Сообщение", 0, 0, "Привет", "Привед", 6)
-                || DesktopTarget.IsVanishedPlaceholder("", 0, 0, "Привет", "Привет", 6))
-                throw new Exception("Existing text was treated as a placeholder");
-            Console.WriteLine("Vanished placeholder: PASS");
-            // Chrome reports the caret on a new empty line before the line break; it is drawn below the text.
-            var dot = new Rect(151, 66, 5, 17);
-            if (DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(27, 100, 1, 17), dot) != 1
-                || DesktopTarget.CaretAfterLineBreak("Привет.\r\n", 7, 7, new Rect(27, 100, 1, 17), dot) != 2)
-                throw new Exception("Caret on a new line was not recognized");
-            if (DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(156, 66, 1, 17), dot) != 0
-                || DesktopTarget.CaretAfterLineBreak("Привет.\n\n", 8, 8, new Rect(27, 84, 1, 17), new Rect(155, 66, 1, 17)) != 0
-                || DesktopTarget.CaretAfterLineBreak("Привет. ", 7, 7, new Rect(27, 100, 1, 17), dot) != 0
-                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 5, 7, new Rect(27, 100, 1, 17), dot) != 0
-                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, null, dot) != 0
-                || DesktopTarget.CaretAfterLineBreak("Привет.\n", 7, 7, new Rect(27, 100, 1, 17), null) != 0)
-                throw new Exception("Caret moved past a line break without evidence");
-            Console.WriteLine("Caret on a new line: PASS");
-            // A new line holding only a space is exposed without its line break until text follows it.
-            if (!DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHello", 14, out var revealed)
-                || revealed != "Привет. \n"
-                || !DesktopTarget.TryReconcileRevealedLineBreak("Привет.  ", 9, 9, "Hello", "Привет.  \r\nHello", 16, out var revealedCrLf)
-                || revealedCrLf != "Привет.  \r\n")
-                throw new Exception("Revealed line break was not reconciled");
-            if (DesktopTarget.TryReconcileRevealedLineBreak("Привет.", 7, 7, "Hello", "Привет.\nHello", 13, out _)
-                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHellx", 14, out _)
-                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \nHello", 13, out _)
-                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет.\n Hello", 14, out _)
-                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 8, 8, "Hello", "Привет. \n\nHello", 15, out _)
-                || DesktopTarget.TryReconcileRevealedLineBreak("Привет. ", 5, 8, "Hello", "Приве\nHello", 11, out _))
-                throw new Exception("Unrelated change accepted as a revealed line break");
-            Console.WriteLine("Revealed line break: PASS");
-            // A dictation that continues existing text is separated from it by one space.
-            if (DesktopTarget.LeadingSeparator("Привет, как дела?", 17) != " "
-                || DesktopTarget.LeadingSeparator("слово", 5) != " "
-                || DesktopTarget.LeadingSeparator("(цитата)", 8) != " ")
-                throw new Exception("Missing separator after text");
-            if (DesktopTarget.LeadingSeparator("", 0) != ""
-                || DesktopTarget.LeadingSeparator("abc", 0) != ""
-                || DesktopTarget.LeadingSeparator("Привет, ", 8) != ""
-                || DesktopTarget.LeadingSeparator("строка\n", 7) != "")
-                throw new Exception("Separator at start or after whitespace");
-            if (DesktopTarget.LeadingSeparator("github.com/", 11) != ""
-                || DesktopTarget.LeadingSeparator("user@", 5) != ""
-                || DesktopTarget.LeadingSeparator("(", 1) != ""
-                || DesktopTarget.LeadingSeparator("«", 1) != ""
-                || DesktopTarget.LeadingSeparator("пол-", 4) != "")
-                throw new Exception("Separator after an opening or joining symbol");
-            Console.WriteLine("Leading separator: PASS");
-            // Turning the written text into the new text: keep, replace or remove our own tail.
-            if (DesktopTarget.PlanChange("a b", "a b c") != (3, " c", false))
-                throw new Exception("Append plan");
-            if (DesktopTarget.PlanChange("one two", "one too") != (5, "oo", true))
-                throw new Exception("Correction plan");
-            if (DesktopTarget.PlanChange("привет мир как", "привет мир") != (10, "", true))
-                throw new Exception("A shorter final must remove the stale tail");
-            if (DesktopTarget.PlanChange("a\U0001F600b", "a\U0001F601b") != (1, "\U0001F601b", true))
-                throw new Exception("Never split a surrogate pair");
-            Console.WriteLine("Change plan: PASS");
-            return 0;
-        }
         if (args.Contains("--editor"))
         {
             int caret = 7;
@@ -99,7 +20,9 @@ class DesktopSmoke
                 Width = 600,
                 Height = 220,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen };
-            var box = new TextBox { Text = "prefix suffix", Margin = new Thickness(15), FontSize = 20 };
+            // Longer than SparkSay follows word by word.
+            var rest = args.Contains("--long") ? string.Concat(Enumerable.Repeat(" слово", 10_000)) : "";
+            var box = new TextBox { Text = "prefix suffix" + rest, Margin = new Thickness(15), FontSize = 20 };
             AutomationProperties.SetAutomationId(box, "SparkSayQaText");
             var pw = new PasswordBox { Margin = new Thickness(15) };
             AutomationProperties.SetAutomationId(pw, "SparkSayQaPassword");
@@ -235,7 +158,7 @@ class DesktopSmoke
             if (val.Current.Value != "prefix проверка диктовки suffix")
                 throw new Exception("Incorrect resulting text");
             Console.WriteLine("Streaming prefix and correction: PASS");
-            var locations = t.WordLocations(0);
+            var locations = t.WordLocations([(0, 8), (9, 8)]);
             if (locations.Count != 2 || locations[0].Destination == locations[1].Destination)
                 throw new Exception("Word destinations not distinct");
             Console.WriteLine("Actual word destinations: PASS");
@@ -246,11 +169,8 @@ class DesktopSmoke
                 Pump(250);
                 if (AutomationElement.FocusedElement?.Current.ProcessId != child.Id)
                     throw new Exception("Overlay stole focus");
-                if (t.TryCaret(out var point))
-                {
-                    foreach (var effect in new[] { "Lightning", "Fire", "Ice", "Metal", "Stardust" })
-                        overlay.Flight("тест", point, effect, 0.8, 1);
-                }
+                foreach (var effect in new[] { "Lightning", "Fire", "Ice", "Metal", "Stardust" })
+                    overlay.Flight("тест", locations[0].Destination, effect, 0.8, 1);
                 Pump(600);
                 overlay.End();
                 Pump(200);
@@ -286,14 +206,17 @@ class DesktopSmoke
     // Text insertion only: types into its own temporary editor and sends no hotkeys.
     // Scenario 1 starts after whitespace, scenario 2 right after a word, scenario 3 pastes,
     // scenario 4 types instead because the clipboard holds more than can be kept,
-    // scenario 5 has a key go down between preparing a paste and sending it.
+    // scenario 5 has a key go down between preparing a paste and sending it,
+    // scenario 6 changes the middle of a long text, scenario 7 pastes into a document that is
+    // too long to be followed.
     static int Insertion()
     {
-        foreach (int scenario in new[] { 1, 2, 3, 4, 5 })
+        foreach (int scenario in new[] { 1, 2, 3, 4, 5, 6, 7 })
         {
-            int caret = scenario == 2 ? 6 : 7;
+            DeliveryLog.Lines.Clear();
+            int caret = scenario is 2 or 7 ? 6 : 7;
             using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!,
-                "--editor --caret=" + caret) { UseShellExecute = true })!;
+                "--editor --caret=" + caret + (scenario == 7 ? " --long" : "")) { UseShellExecute = true })!;
             try
             {
                 var until = DateTime.UtcNow.AddSeconds(10);
@@ -321,8 +244,34 @@ class DesktopSmoke
                 var focused = AutomationElement.FocusedElement;
                 if (focused == null || focused.Current.ProcessId != child.Id || !Automation.Compare(focused, edit))
                     throw new Exception("Test window did not receive focus; no typing attempted");
-                var t = DesktopTarget.Capture() ?? throw new Exception("Capture failed");
                 var val = (ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern);
+                if (scenario == 7)
+                {
+                    if (DesktopTarget.Capture() != null)
+                        throw new Exception("A document this long is followed word by word");
+                    string? userText = Clipboard.ContainsText() ? Clipboard.GetText() : null;
+                    try
+                    {
+                        var length = val.Current.Value.Length;
+                        var once = PasteFallback.Capture(hwnd) ?? throw new Exception("A long document is refused");
+                        if (!once.TryPaste("вставка"))
+                            throw new Exception("Nothing was pasted into the long document");
+                        for (int i = 0; i < 50 && val.Current.Value.Length == length; i++)
+                            Thread.Sleep(100);
+                        if (!val.Current.Value.StartsWith("prefix вставка suffix слово", StringComparison.Ordinal))
+                            throw new Exception("Long document: \"" + val.Current.Value[..40] + "\"");
+                        Console.WriteLine("Paste into a document too long to follow: PASS");
+                    }
+                    finally
+                    {
+                        if (userText != null)
+                            Clipboard.SetText(userText);
+                        else
+                            Clipboard.Clear();
+                    }
+                    continue;
+                }
+                var t = DesktopTarget.Capture() ?? throw new Exception("Capture failed");
                 void Step(bool ok, string what)
                 {
                     if (!ok)
@@ -349,13 +298,24 @@ class DesktopSmoke
                     Step(t.Apply("слово"), "word after existing text");
                     Expect(val.Current.Value, "prefix слово suffix", "separator before the dictation");
                     Expect(t.Inserted, "слово", "reported text excludes the separator");
-                    var places = t.WordLocations(0);
+                    var places = t.WordLocations([(0, 5)]);
                     if (places.Count != 1 || places[0].Word != "слово")
                         throw new Exception("Word location with separator");
                     Step(t.Apply("слово два"), "append");
                     Step(t.Apply("слово"), "shorter final");
                     Expect(val.Current.Value, "prefix слово suffix", "tail removed after separator");
                     Console.WriteLine("Leading separator: PASS");
+                }
+                else if (scenario == 6)
+                {
+                    const string text = "Сегодня мы посмотрели первую часть отчёта и решили продолжить завтра ";
+                    var revised = text.Replace("первую", "вторую");
+                    Step(t.Apply(text), "a long text");
+                    Step(t.Apply(revised), "a change in the middle");
+                    Expect(val.Current.Value, "prefix " + revised + "suffix", "changed middle");
+                    Step(t.Apply(revised + "утром "), "the next word");
+                    Expect(val.Current.Value, "prefix " + revised + "утром suffix", "word after the change");
+                    Console.WriteLine("Change in the middle, then the next word: PASS");
                 }
                 else if (scenario == 4)
                 {
@@ -451,6 +411,7 @@ class DesktopSmoke
             catch (Exception ex)
             {
                 Console.WriteLine("Scenario " + scenario + ": " + ex.Message);
+                Console.WriteLine(string.Join("\n", DeliveryLog.Lines));
                 return 1;
             }
             finally

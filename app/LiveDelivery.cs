@@ -9,11 +9,6 @@ internal sealed class LiveDelivery
     private readonly LiveRevisionPolicy revision = new();
     // The recognised text behind the last confirmed delivery (dictionary case).
     internal string Raw { get; private set; } = "";
-    internal void Reset()
-    {
-        revision.Reset();
-        Raw = "";
-    }
 
     // What to write now, or null to wait. `delivered` is what the field already holds.
     internal (string Raw, string Text)? Next(UserSettings settings, string delivered, string stable, string committed, long now)

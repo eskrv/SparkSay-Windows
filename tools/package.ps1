@@ -9,7 +9,8 @@
 #   package.ps1 -Output release\SparkSay-1.2.0               a release folder
 #   package.ps1 -Output release\SparkSay-1.2.0 -Zip           also the archive (one: for download and for updates)
 #
-# Nothing has to be installed: app\SparkSay.exe looks for .NET only in app\runtime,
+# Nothing has to be installed (only the optional Whisper models ask for Microsoft's Visual C++
+# package, see app/VisualCpp.cs): app\SparkSay.exe looks for .NET only in app\runtime,
 # never in the system, so the copy behaves the same on every computer.
 param(
     [Parameter(Mandatory)] [string] $Output,
@@ -100,6 +101,9 @@ Copy-Item (Join-Path $repo 'LICENSE'), (Join-Path $repo 'THIRD-PARTY.md') $licen
 
 $check = Start-Process (Join-Path $Output 'SparkSay.exe') -ArgumentList '--self-test' -Wait -PassThru
 if ($check.ExitCode -ne 0) { throw "Self-test failed with exit code $($check.ExitCode)." }
+# This computer may have more than the one the folder is unpacked on.
+& (Join-Path $repo 'verification/PackageImports.ps1') -Package $Output
+if ($LASTEXITCODE -ne 0) { throw 'The package lacks libraries it needs.' }
 
 if ($Zip) {
     # Windows' own tar writes standard ZIP entry names (forward slashes).

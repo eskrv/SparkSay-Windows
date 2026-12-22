@@ -1,6 +1,5 @@
 using System.IO;
 using System.Windows;
-using System.Threading;
 namespace SparkSay;
 
 public partial class App : Application
@@ -78,7 +77,7 @@ public partial class App : Application
             error.Handled = true;
             try
             {
-                (MainWindow as SparkSay.MainWindow)?.ReportError("Ошибка: " + error.Exception.Message);
+                (MainWindow as SparkSay.MainWindow)?.ReportError(Failure.Text(error.Exception));
             }
             catch { }
         };

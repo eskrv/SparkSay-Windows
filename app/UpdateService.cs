@@ -42,10 +42,11 @@ internal sealed class UpdateService
     // What the user is told when a check or an installation fails.
     internal static string FailureText(Exception ex) => ex switch
     {
-        HttpRequestException or OperationCanceledException => "Сервер обновлений недоступен. Проверьте подключение и повторите.",
+        _ when Failure.Offline(ex) || ex is HttpRequestException or OperationCanceledException =>
+            "Сервер обновлений недоступен. Проверьте подключение и повторите.",
         UpdateExpiredException => "Сведения об обновлениях на сервере устарели. Повторите проверку позже.",
         CryptographicException or InvalidDataException => "Обновление не прошло проверку подписи или целостности.",
-        _ => "Не удалось установить обновление: " + ex.Message
+        _ => "Не удалось установить обновление. " + Failure.Text(ex)
     };
 
     // The feed, its signature and the package address named in the signed feed stay on the

@@ -167,6 +167,9 @@ try
     Assert(await Task.WhenAny(stalled, Task.Delay(5000)) == stalled && stalled.IsCanceled,
         "a download that stops arriving is given up");
     Assert(UpdateService.FailureText(new TaskCanceledException()).Contains("недоступен"), "and is reported as an unreachable server");
+    Assert(UpdateService.FailureText(new HttpIOException(HttpRequestError.ResponseEnded)).Contains("недоступен")
+        && UpdateService.FailureText(new IOException("reset", new System.Net.Sockets.SocketException(10054))).Contains("недоступен"),
+        "a connection lost half-way is reported the same way");
     Assert(!Directory.EnumerateFiles(downloads, "*.tmp").Any(), "no partial file is left");
 }
 finally

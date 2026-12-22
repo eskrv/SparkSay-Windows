@@ -88,11 +88,7 @@ internal sealed class BatchRecognizer : IDisposable
         try
         {
             if (model.Engine == BatchEngine.Whisper)
-            {
-                var opts = WhisperFactoryOptions.Default;
-                opts.UseGpu = false;
-                whisper = WhisperFactory.FromPath(Path.Combine(directory, model.Artifacts[0].FileName), opts);
-            }
+                whisper = LoadWhisper(Path.Combine(directory, model.Artifacts[0].FileName), model.Title);
             else
             {
                 var config = new OfflineRecognizerConfig();
@@ -119,6 +115,29 @@ internal sealed class BatchRecognizer : IDisposable
         {
             Dispose();
             throw;
+        }
+    }
+    private static WhisperFactory LoadWhisper(string path, string title)
+    {
+        var options = WhisperFactoryOptions.Default;
+        options.UseGpu = false;
+        WhisperFactory? factory = null;
+        try
+        {
+            factory = WhisperFactory.FromPath(path, options);
+            // It admits that a model did not load only when a recogniser is asked for:
+            // ask now, not after the user has finished speaking.
+            factory.CreateBuilder();
+            return factory;
+        }
+        catch (Exception ex) when (factory == null)
+        {
+            throw new DllNotFoundException("whisper.cpp, or a library it needs, is not there.", ex);
+        }
+        catch (Exception ex)
+        {
+            factory?.Dispose();
+            throw new InvalidOperationException($"Модель «{title}» не загрузилась. Закройте лишние программы или выберите другую модель.", ex);
         }
     }
     internal void Push(float[] samples)

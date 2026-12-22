@@ -5,6 +5,7 @@
 <Compile Include="../../app/LoginLaunch.cs" Link="LoginLaunch.cs" />
 <Compile Include="../../app/UpdateInstall.cs" Link="UpdateInstall.cs" />
 <Compile Include="../../app/UpdateService.cs" Link="UpdateService.cs" />
+<Compile Include="../../app/Failure.cs" Link="Failure.cs" />
 <Compile Include="../../app/CorrectionLearner.cs" Link="CorrectionLearner.cs" />
 <Compile Include="../../app/DictationStatistics.cs" Link="DictationStatistics.cs" />
 <Compile Include="../../app/ModelFiles.cs" Link="ModelFiles.cs" />

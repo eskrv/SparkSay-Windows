@@ -73,7 +73,7 @@ internal sealed class CorrectionWatch
 }
 
 // A small card over the dictation panel: what was added to the dictionary, an undo
-// link and a bar that runs down until the card goes away. Hovering holds it.
+// button and a bar that runs down until the card goes away. Hovering holds it.
 internal sealed class CorrectionToast
 {
     private static readonly TimeSpan Shown = TimeSpan.FromSeconds(7);
@@ -95,19 +95,27 @@ internal sealed class CorrectionToast
         rules.FontWeight = FontWeights.SemiBold;
         rules.TextTrimming = TextTrimming.CharacterEllipsis;
         rules.Margin = new Thickness(0, 2, 0, 0);
-        var undoText = new TextBlock { Text = "Отменить", Foreground = accent, FontSize = 12.5, FontWeight = FontWeights.SemiBold };
-        var undoButton = new Border
+        // A button also for a screen reader. It never takes the keyboard from the text field.
+        var patch = new FrameworkElementFactory(typeof(Border));
+        patch.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        patch.SetValue(Border.PaddingProperty, new Thickness(10, 5, 10, 5));
+        patch.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        patch.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        var undoButton = new Button
         {
-            Child = undoText,
-            Padding = new Thickness(10, 5, 10, 5),
-            CornerRadius = new CornerRadius(8),
+            Content = "Отменить",
+            Foreground = accent,
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Focusable = false,
             Cursor = Cursors.Hand,
             Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255)),
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Template = new ControlTemplate(typeof(Button)) { VisualTree = patch }
         };
         undoButton.MouseEnter += (_, _) => undoButton.Background = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255));
         undoButton.MouseLeave += (_, _) => undoButton.Background = new SolidColorBrush(Color.FromArgb(28, 255, 255, 255));
-        undoButton.MouseLeftButtonUp += (_, _) =>
+        undoButton.Click += (_, _) =>
         {
             var action = undo;
             Hide();

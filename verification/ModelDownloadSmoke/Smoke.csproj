@@ -4,6 +4,7 @@
     <Compile Include="../../app/ModelFiles.cs" />
     <Compile Include="../../app/TinyAsr.cs" />
     <Compile Include="../../app/Transcript.cs" />
+    <Compile Include="../DesktopSmoke/TestLog.cs" />
     <None Include="../../vendor/tinyasr/target/release/tinyasr.dll" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

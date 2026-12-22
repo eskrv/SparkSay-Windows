@@ -71,10 +71,41 @@ try
         && BatchRecognizer.FinishLimit(TimeSpan.FromMinutes(15)) >= TimeSpan.FromMinutes(45),
         "decode limit grows with the recording");
     Console.WriteLine("PASS verification cache and decode limit");
-    // "Auto" chooses only between the languages offered in the settings, whatever else the model
-    // takes the speech for. The stand-in writes the name of the language it was told to use.
+    // A model that passed its checks and still does not load (not enough memory, say), and a
+    // missing whisper.cpp: the library's own messages are English and say nothing the user could
+    // act on. A process looks for whisper.cpp once, so the check without it runs in its own.
+    bool noLibrary = args.FirstOrDefault() == "--no-library";
+    if (noLibrary)
+        Whisper.net.LibraryLoader.RuntimeOptions.RuntimeLibraryOrder = [];
     var tiny = AdditionalModels.Find("whisper-tiny")!;
     var weights = Path.Combine(temp, tiny.Id, tiny.Artifacts[0].FileName);
+    Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
+    using (var empty = File.Create(weights))
+        empty.SetLength(tiny.SizeBytes);
+    VerifiedFiles.Remember(weights);
+    try
+    {
+        using var broken = new BatchRecognizer(tiny, "ru", temp);
+        throw new Exception("a model that cannot be loaded was accepted");
+    }
+    catch (Exception ex)
+    {
+        Check(Failure.Text(ex) == (noLibrary
+            ? "Не найдена часть SparkSay, которая распознаёт речь. Скачайте SparkSay заново."
+            : "Модель «Whisper Tiny» не загрузилась. Закройте лишние программы или выберите другую модель."),
+            "what cannot be loaded is named: " + ex);
+    }
+    AdditionalModels.Remove(tiny, temp);
+    if (noLibrary)
+        return;
+    using (var other = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--no-library") { UseShellExecute = false })!)
+    {
+        other.WaitForExit();
+        Check(other.ExitCode == 0, "a missing whisper.cpp is reported");
+    }
+    Console.WriteLine("PASS a model or a library that cannot be loaded is reported in words");
+    // "Auto" chooses only between the languages offered in the settings, whatever else the model
+    // takes the speech for. The stand-in writes the name of the language it was told to use.
     var spoken = new float[3 * 16000];
     for (int i = 0; i < spoken.Length; i++)
         spoken[i] = i % 100 < 50 ? .1f : -.1f;

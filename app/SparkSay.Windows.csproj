@@ -8,10 +8,20 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SparkSay</AssemblyName><ApplicationIcon>AppIcon.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <Engine>..\vendor\tinyasr</Engine>
+    <EngineLibrary>$(Engine)\target\release\tinyasr.dll</EngineLibrary>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms"/><Using Remove="System.Drawing"/><Resource Include="AppIcon.png"/><Resource Include="Fonts\*.ttf"/><PackageReference Include="NAudio" Version="2.2.1" />
-    <None Include="..\vendor\tinyasr\target\release\tinyasr.dll" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\vendor\tinyasr\target\release\tinyasr.dll')" />
+    <None Include="$(EngineLibrary)" Link="tinyasr.dll" CopyToOutputDirectory="PreserveNewest" />
+    <EngineSource Include="$(Engine)\src\**\*.rs;$(Engine)\Cargo.*;$(Engine)\.cargo\config.toml" />
   </ItemGroup>
+  <!-- The recognition engine is built with the program whenever its source is newer than its library,
+       so neither a start nor a package takes an old one. Cargo runs in the engine's own folder,
+       where .cargo\config.toml holds the compiler settings. -->
+  <Target Name="BuildEngine" BeforeTargets="PrepareForBuild" Inputs="@(EngineSource)" Outputs="$(EngineLibrary)">
+    <Exec Command="cargo build --release --locked --features c-api --lib" WorkingDirectory="$(Engine)" IgnoreStandardErrorWarningFormat="true" />
+    <Touch Files="$(EngineLibrary)" />
+  </Target>
   <Import Project="AdditionalModels.props" />
 </Project>

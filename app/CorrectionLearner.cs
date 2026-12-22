@@ -4,10 +4,13 @@ namespace SparkSay;
 // Finds words the user retyped inside text SparkSay has just inserted: "спарк" corrected
 // to "Spark" becomes a dictionary rule. Only short, similar-sounding replacements count;
 // rewriting a sentence, adding text or fixing punctuation and letter case teaches nothing.
+// A rule changes every later dictation, so a fix within one alphabet has to be closer: most
+// of those are ordinary edits ("дом" to "дым"), not words the model misheard.
 internal static class CorrectionLearner
 {
     private const int MaxWords = 3;
-    private const double MaxDistance = 0.6;
+    private const double MaxDistance = 0.6, MaxDistanceSameAlphabet = 0.25;
+    private const int MinLetters = 3, MinLettersSameAlphabet = 5;
 
     // `before` is the field as SparkSay left it, with the dictation at [start, end).
     internal static List<(string From, string To)> Find(string before, int start, int end, string after)
@@ -43,12 +46,21 @@ internal static class CorrectionLearner
             // A word cut short or extended is an edit still being typed, not a misheard word.
             if (from.StartsWith(to, StringComparison.OrdinalIgnoreCase) || to.StartsWith(from, StringComparison.OrdinalIgnoreCase))
                 continue;
-            if (from.Length > 60 || to.Length > 60 || Distance(Sound(from), Sound(to)) > MaxDistance)
+            bool same = SameAlphabet(from, to);
+            if (from.Length > 60 || to.Length > 60
+                || from.Count(char.IsLetter) < (same ? MinLettersSameAlphabet : MinLetters)
+                || Distance(Sound(from), Sound(to)) > (same ? MaxDistanceSameAlphabet : MaxDistance))
                 continue;
+            // The capital of a sentence start belongs to the sentence, not to the word.
+            if (same && char.IsUpper(from[0]) && char.IsUpper(to[0]) && !to.Skip(1).Any(char.IsUpper))
+                to = char.ToLowerInvariant(to[0]) + to[1..];
             found.Add((from.ToLowerInvariant(), to));
         }
         return found;
     }
+
+    internal static bool SameAlphabet(string a, string b) => a.Any(IsCyrillic) == b.Any(IsCyrillic);
+    private static bool IsCyrillic(char c) => c is >= '\u0400' and <= '\u052F';
 
     private static bool IsWord(char c) => char.IsLetterOrDigit(c) || c is '-' or '\'' or '_';
     private static List<string> Words(string text) => text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -154,6 +166,44 @@ internal static class CorrectionLearner
             }
         }
         return (double)row[b.Length] / Math.Max(a.Length, b.Length);
+    }
+}
+
+// Which corrections become rules. A name written in another alphabet ("спарк" to "Spark")
+// is hardly ever an ordinary edit and counts at once. A spelling within one alphabet counts
+// when the user has fixed it the same way twice. Kept in memory only, never written to disk.
+internal sealed class CorrectionMemory
+{
+    private const int Kept = 200;
+    private readonly List<(string From, string To)> seen = new(), rejected = new();
+
+    internal List<(string From, string To)> Confirm(IEnumerable<(string From, string To)> found)
+    {
+        var ready = new List<(string From, string To)>();
+        foreach (var fix in found)
+        {
+            if (rejected.Contains(fix))
+                continue;
+            if (CorrectionLearner.SameAlphabet(fix.From, fix.To) && !seen.Remove(fix))
+            {
+                Keep(seen, fix);
+                continue;
+            }
+            ready.Add(fix);
+        }
+        return ready;
+    }
+    // The user took these rules back: they are not offered again.
+    internal void Reject(IEnumerable<(string From, string To)> rules)
+    {
+        foreach (var rule in rules)
+            Keep(rejected, rule);
+    }
+    private static void Keep(List<(string From, string To)> list, (string From, string To) fix)
+    {
+        list.Add(fix);
+        if (list.Count > Kept)
+            list.RemoveAt(0);
     }
 }
 

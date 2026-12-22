@@ -81,3 +81,17 @@ Check(!TranscriptDelivery.RetryFinal(0, hasTarget: true, complete: true, failed:
 Check(!TranscriptDelivery.RetryFinal(0, hasTarget: true, complete: false, failed: true), "A failed delivery is not repeated");
 Check(!TranscriptDelivery.RetryFinal(0, hasTarget: false, complete: false, failed: false), "No field, no attempt");
 Console.WriteLine("Final delivery retries passed");
+
+// Only words that were not in the field before fly into it.
+static string Flying(string previous, string text) =>
+    string.Join(" ", TranscriptDelivery.NewWords(previous, text).Select(w => text.Substring(w.At, w.Length)));
+Check(Flying("", "раз два") == "раз два", "Everything is new at first");
+Check(Flying("раз два", "раз два три") == "три", "An added word");
+Check(Flying("раз два три", "раз два, три.") == "", "Punctuation makes no new word");
+Check(Flying("привет как дела", "Привет, как дела? Хорошо") == "Хорошо", "Nor does a capital letter");
+Check(Flying("один два три четыре", "адин два три четыре пять") == "адин пять", "A revised word and an added one, not those between");
+Check(Flying("раз два три", "раз и два и три") == "и и", "Words put in between");
+Check(Flying("раз два три", "раз три") == "", "A word taken away");
+Check(Flying("да да да", "да да да да") == "да", "The same word again");
+Check(TranscriptDelivery.NewWords("раз", "раз  два").SequenceEqual([(5, 3)]), "Where the word is");
+Console.WriteLine("New words passed");

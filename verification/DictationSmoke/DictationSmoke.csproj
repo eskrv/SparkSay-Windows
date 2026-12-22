@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../app/DictationController.cs;../../app/LiveDelivery.cs;../../app/Transcript.cs;../../app/CorrectionLearner.cs" />
+    <Compile Include="../../app/GlobalHotkey.cs;../../app/DedicatedCtrlKey.cs;../../app/ModifierChordKey.cs" />
+    <Compile Include="../../app/UserSettings.cs;../../app/LoginLaunch.cs;../../app/UpdateInstall.cs;../../app/UpdateService.cs" />
+    <Compile Include="../../app/DictationStatistics.cs;../../app/ModelFiles.cs;../../app/LocalHistory.cs;../../app/Failure.cs" />
+  </ItemGroup>
+</Project>

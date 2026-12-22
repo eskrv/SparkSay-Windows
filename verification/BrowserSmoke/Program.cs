@@ -2,6 +2,7 @@ using System.IO;
 using System.Diagnostics;
 using System.Windows.Automation;
 using SparkSay;
+// Types into a page of its own in Chrome: BrowserSmoke <folder with qa.html> [--paste-only].
 class BrowserSmoke
 {
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -10,37 +11,6 @@ class BrowserSmoke
     [MTAThread]
     static int Main(string[] args)
     {
-        if (!DesktopTarget.TryRebaseInitialAppend("draft  ", 7, 7, "hello", "draft hello", 11, out var rebased) || rebased != "draft ")
-            throw new Exception("Boundary normalization recovery failed");
-        if (DesktopTarget.TryRebaseInitialAppend("draft!", 6, 6, "hello", "drafthello", 10, out _)
-            || DesktopTarget.TryRebaseInitialAppend("draft ", 6, 6, "hello", "drafthellx", 10, out _)
-            || DesktopTarget.TryRebaseInitialAppend("draft ", 6, 6, "hello", "drafthello", 9, out _))
-            throw new Exception("Boundary recovery accepted ambiguous edit");
-        if (DesktopTarget.TryRebaseInitialAppend("draft ", 6, 6, "hello", "drafthello", 10, out _))
-            throw new Exception("Do not confirm merged words");
-        if (!DesktopTarget.TryConfirmInitialMissingCharacter("draft ", 6, 6, "hello", "draft ello", 10, out var partial)
-            || partial != "ello")
-            throw new Exception("Initial missing character recovery failed");
-        if (DesktopTarget.TryConfirmInitialMissingCharacter("draft ", 6, 6, "hello", "draff ello", 10, out _)
-            || DesktopTarget.TryConfirmInitialMissingCharacter("draft ", 6, 6, "hello", "draft elxo", 10, out _))
-            throw new Exception("Do not adopt conflicting text");
-        if (!DesktopTarget.TryReconcileTrailingSeparator("draft ", 5, 5, " hello", "draft hello", 11, out var baseAfter)
-            || baseAfter != "draft")
-            throw new Exception("Trailing separator was not reconciled");
-        if (DesktopTarget.TryReconcileTrailingSeparator("draft!", 5, 5, " hello", "draft hello", 11, out _)
-            || DesktopTarget.TryReconcileTrailingSeparator("draft ", 5, 5, " hello", "draft hellx", 11, out _)
-            || DesktopTarget.TryReconcileTrailingSeparator("draft ", 5, 5, " hello", "draft hello", 10, out _))
-            throw new Exception("Incorrect trailing separator accepted");
-        if (!DesktopTarget.TryReconcileMovedSeparator("draft ", 5, 5, "hello", "draft hello", 11) ||
-           DesktopTarget.TryReconcileMovedSeparator("draft ", 5, 5, "hello", "draft hellx", 11) ||
-           DesktopTarget.TryReconcileMovedSeparator("draft ", 5, 5, "hello", "draft hello", 10))
-            throw new Exception("Moved separator recovery failed");
-        Console.WriteLine("Exact initial boundary, moved/trailing separator and missing character recovery: PASS");
-        if (!DesktopTarget.IsStructuralEmpty("\u200b\n")
-            || !DesktopTarget.IsStructuralEmpty("\r\n")
-            || DesktopTarget.IsStructuralEmpty("ab")
-            || DesktopTarget.IsStructuralEmpty("  "))
-            throw new Exception("Structural empty guard failed");
         var root = Path.GetFullPath(args[0]);
         var chrome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
             "Google",
@@ -193,20 +163,22 @@ class BrowserSmoke
                 if (!multiText.Contains("First line") || !multiText.Contains("Second line keeps streaming without losing words"))
                     throw new Exception("Multiline text lost");
                 Console.WriteLine("Shift+Enter followed by new streaming dictation: PASS");
-                var multiPattern = (TextPattern)multi.GetCurrentPattern(TextPattern.Pattern);
-                var selected = multiPattern.DocumentRange.FindText("without losing words",
-                    false,
-                    false) ?? throw new Exception("Missing correction range");
-                selected.Select();
-                Thread.Sleep(100);
-                var caretEnd = multiText.Length;
-                typeof(DesktopTarget).GetMethod("RestoreCorrectionCaret",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.Invoke(multiSecond,
-                        new object[] { caretEnd - "without losing words".Length, caretEnd });
-                Thread.Sleep(100);
-                if (multiPattern.GetSelection()[0].GetText(-1).Length != 0 || multiPattern.DocumentRange.GetText(-1) != multiText)
-                    throw new Exception("Correction selection not restored");
-                Console.WriteLine("Failed correction cleanup: selection collapsed, draft preserved PASS");
+                var stubborn = window.FindFirst(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.NameProperty,
+                        "SparkSay QA stubborn editor")) ?? throw new Exception("Missing stubborn editor");
+                stubborn.SetFocus();
+                Thread.Sleep(200);
+                if (AutomationElement.FocusedElement?.Current.ProcessId != child.Id
+                    || !Automation.Compare(AutomationElement.FocusedElement, stubborn))
+                    throw new Exception("Stubborn editor focus not verified");
+                var stubbornTarget = DesktopTarget.Capture() ?? throw new Exception("Stubborn editor capture failed");
+                foreach (var part in new[] { "one two three", "one too three", "one too four", "one too four five" })
+                    if (!stubbornTarget.Apply(part))
+                        throw new Exception("An editor that selects only from the keyboard failed: " + part);
+                if (((TextPattern)stubborn.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1).TrimEnd('\n') != "one too four five"
+                    || !DeliveryLog.Lines.Contains("apply:selects-by-keyboard"))
+                    throw new Exception("The stubborn editor was not corrected from the keyboard");
+                Console.WriteLine("Correction with the keyboard where the editor ignores a selection: PASS");
                 var longEditor = window.FindFirst(TreeScope.Descendants,
                     new PropertyCondition(AutomationElement.NameProperty,
                         "SparkSay QA long editor")) ?? throw new Exception("Missing long editor");
@@ -230,28 +202,16 @@ class BrowserSmoke
                 if (longText.DocumentRange.GetText(-1) != cumulative)
                     throw new Exception("Lost or duplicated text");
                 Console.WriteLine("30 consecutive live insertions; exact final content: PASS");
-                var batchWords = longTarget.WordLocations(0).Select(x => x.Word).ToArray();
+                var batchWords = longTarget.WordLocations(System.Text.RegularExpressions.Regex.Matches(cumulative, @"\S+")
+                    .Select(m => (m.Index, m.Length))).Select(x => x.Word).ToArray();
                 if (!batchWords.SequenceEqual(cumulative.Split(' ')))
                     throw new Exception("Batch effect words missing: " + batchWords.Length);
                 Console.WriteLine("30 inserted words produce 30 animation destinations: PASS");
-                // Simulate a provider that only accepted a prefix of the next native write.
-                var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-                var type = typeof(DesktopTarget);
-                var requested = cumulative + " final words";
-                type.GetField("pendingText", flags)!.SetValue(longTarget, requested);
-                type.GetField("pendingExpected", flags)!.SetValue(longTarget, requested);
-                type.GetField("pendingPlaceholder", flags)!.SetValue(longTarget, false);
-                type.GetField("writeUncertain", flags)!.SetValue(longTarget, true);
-                if (AutomationElement.FocusedElement?.Current.ProcessId != child.Id
-                    || !Automation.Compare(AutomationElement.FocusedElement, longEditor))
-                    throw new Exception("Partial recovery focus changed");
-                var writer = type.GetNestedType("NativeText", System.Reflection.BindingFlags.NonPublic)!.GetMethod("Send",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-                writer.Invoke(null, new object[] { " final" });
-                Thread.Sleep(180);
-                if (!longTarget.CanRetry() || !longTarget.Apply(requested) || longText.DocumentRange.GetText(-1) != requested)
-                    throw new Exception("Partial native write could not be recovered");
-                Console.WriteLine("Partial native write recovery: PASS");
+                var middle = cumulative.Replace("word15", "another");
+                if (!longTarget.Apply(middle) || longText.DocumentRange.GetText(-1) != middle
+                    || !longTarget.Apply(cumulative) || longText.DocumentRange.GetText(-1) != cumulative)
+                    throw new Exception("Change in the middle failed");
+                Console.WriteLine("Change in the middle and back: PASS");
                 var revised = cumulative + " finally different words after correction";
                 if (!longTarget.Apply(revised) || longText.DocumentRange.GetText(-1) != revised)
                     throw new Exception("Late correction failed");
@@ -259,26 +219,8 @@ class BrowserSmoke
                 if (!longTarget.Apply(revised) || longText.DocumentRange.GetText(-1) != revised)
                     throw new Exception("Stream did not resume after correction");
                 Console.WriteLine("Long late correction and continued streaming: PASS");
-                // A long write can arrive in multiple delayed chunks. Do not adopt
-                // the partial prefix and resend the suffix while the original is in flight.
-                var delayed = revised + " " + string.Join(" ", Enumerable.Repeat("delayed", 24));
-                type.GetField("pendingText", flags)!.SetValue(longTarget, delayed);
-                type.GetField("pendingExpected", flags)!.SetValue(longTarget, delayed);
-                type.GetField("pendingLongWrite", flags)!.SetValue(longTarget, true);
-                type.GetField("writeUncertain", flags)!.SetValue(longTarget, true);
-                var gap = delayed[revised.Length..];
-                writer.Invoke(null, new object[] { gap[..20] });
-                Thread.Sleep(200);
-                if (longTarget.CanRetry() || longTarget.Inserted != revised)
-                    throw new Exception("Long pending bytes were prematurely reconciled");
-                writer.Invoke(null, new object[] { gap[20..] });
-                for (int i = 0; i < 100 && !longTarget.CanRetry(); i++)
-                    Thread.Sleep(40);
-                if (!longTarget.Apply(delayed, true) || longText.DocumentRange.GetText(-1) != delayed)
-                    throw new Exception("Delayed final insertion was not reconciled");
-                Console.WriteLine("Delayed long write: no duplicate retry PASS");
                 // One paste of a long synthetic transcript into the dedicated test field.
-                var pasteText = delayed + " " + string.Join(" ", Enumerable.Repeat("final dictation", 40));
+                var pasteText = revised + " " + string.Join(" ", Enumerable.Repeat("final dictation", 40));
                 if (!longTarget.Apply(pasteText, true) || longText.DocumentRange.GetText(-1) != pasteText)
                     throw new Exception("Whole-text paste failed");
                 Console.WriteLine("Whole-text paste exact and no duplicate: PASS");
@@ -290,15 +232,13 @@ class BrowserSmoke
                 if (AutomationElement.FocusedElement?.Current.ProcessId != child.Id
                     || !Automation.Compare(AutomationElement.FocusedElement, ctrlEditor))
                     throw new Exception("Ctrl test focus not verified");
-                var native = typeof(DesktopTarget).GetNestedType("NativeText", System.Reflection.BindingFlags.NonPublic)!;
-                var send = native.GetMethod("Send", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
                 Key(0xA2, false);
                 try
                 {
                     if (AutomationElement.FocusedElement?.Current.ProcessId != child.Id
                         || !Automation.Compare(AutomationElement.FocusedElement, ctrlEditor))
                         throw new Exception("Ctrl test focus changed");
-                    send.Invoke(null, new object[] { "test" });
+                    NativeInput.Type("test");
                     Thread.Sleep(180);
                 }
                 finally
@@ -385,6 +325,7 @@ class BrowserSmoke
         catch (Exception ex)
         {
             Console.WriteLine(ex.Message);
+            Console.WriteLine(string.Join("\n", DeliveryLog.Lines.TakeLast(40)));
             return 1;
         }
         finally
@@ -394,6 +335,16 @@ class BrowserSmoke
                 child.CloseMainWindow();
                 child.WaitForExit(4000);
             }
+            // The profile was made for this run only.
+            for (int i = 0; i < 20 && Directory.Exists(profile); i++)
+                try
+                {
+                    Directory.Delete(profile, true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Thread.Sleep(250);
+                }
         }
     }
 }
