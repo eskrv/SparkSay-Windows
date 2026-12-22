@@ -297,7 +297,7 @@ public partial class MainWindow : Window
         TinySelected.FontFamily = AppFonts.TextWithIcons;
         TinyMetadata.Text = (installed
             ? $"{(new FileInfo(ModelFiles.Asr).Length + new FileInfo(ModelFiles.Vad).Length) / 1_000_000d:F0} МБ на диске"
-            : "Около 40 МБ на диске") + ", 0,1–0,4 ГБ памяти. Русский, английский, украинский. Текст во время речи";
+            : "Около 40 МБ на диске") + ", 0,1–0,4 ГБ памяти. Русский, английский. Текст во время речи";
         RenderModelCatalog();
     }
     private CancellationTokenSource? modelDownload;
@@ -1051,7 +1051,7 @@ public partial class MainWindow : Window
         loaded = false;
         try
         {
-            RecognitionLanguage.SelectedIndex = Array.IndexOf(new[] { "", "ru", "en", "uk" }, settings.Language);
+            RecognitionLanguage.SelectedIndex = Array.IndexOf(new[] { "", "ru", "en" }, settings.Language);
             KeepHistory.IsChecked = settings.KeepHistory;
             JournalEnabled.IsChecked = settings.KeepHistory;
             HoldMode.IsChecked = settings.PushToTalk;

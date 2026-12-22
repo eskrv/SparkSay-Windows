@@ -177,11 +177,13 @@ internal sealed class BatchRecognizer : IDisposable
                             var builder = whisper.CreateBuilder().WithThreads(Math.Clamp(Environment.ProcessorCount / 2,
                                 2,
                                 4)).WithNoContext();
-                            if (string.IsNullOrWhiteSpace(language) || language == "auto")
-                                builder.WithLanguageDetection();
-                            else
+                            bool automatic = string.IsNullOrWhiteSpace(language) || language == "auto";
+                            if (!automatic)
                                 builder.WithLanguage(language);
                             await using var processor = builder.Build();
+                            // "Auto" chooses only between the languages offered in the settings.
+                            if (automatic)
+                                processor.ChangeLanguage(processor.DetectLanguageWithProbability(samples, "ru", "en").language ?? "ru");
                             await foreach (var segment in processor.ProcessAsync(samples, token).ConfigureAwait(false))
                             {
                                 if (!string.IsNullOrWhiteSpace(segment.Text))

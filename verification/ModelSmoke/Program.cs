@@ -71,6 +71,35 @@ try
         && BatchRecognizer.FinishLimit(TimeSpan.FromMinutes(15)) >= TimeSpan.FromMinutes(45),
         "decode limit grows with the recording");
     Console.WriteLine("PASS verification cache and decode limit");
+    // "Auto" chooses only between the languages offered in the settings, whatever else the model
+    // takes the speech for. The stand-in writes the name of the language it was told to use.
+    var tiny = AdditionalModels.Find("whisper-tiny")!;
+    var weights = Path.Combine(temp, tiny.Id, tiny.Artifacts[0].FileName);
+    var spoken = new float[3 * 16000];
+    for (int i = 0; i < spoken.Length; i++)
+        spoken[i] = i % 100 < 50 ? .1f : -.1f;
+    foreach (var (language, heard, expected) in new[]
+    {
+        ("", new[] { "de", "en", "ru" }, "en"),
+        ("", new[] { "de", "ru", "en" }, "ru"),
+        ("en", new[] { "de", "ru", "en" }, "en"),
+        ("ru", new[] { "de", "en", "ru" }, "ru"),
+    })
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(weights)!);
+        StandInWhisper.Write(weights, tiny.SizeBytes, heard);
+        VerifiedFiles.Remember(weights);
+        using (var recognizer = new BatchRecognizer(tiny, language, temp))
+        {
+            recognizer.Push(spoken);
+            var written = await recognizer.FinishAsync();
+            Check(written == expected,
+                $"language \"{language}\", heard {string.Join(" > ", heard)}: \"{written}\" instead of \"{expected}\"");
+        }
+        BatchRecognizer.ClearCache();
+        AdditionalModels.Remove(tiny, temp);
+    }
+    Console.WriteLine("PASS automatic choice between the offered languages only");
     var russianArg = args.FirstOrDefault(a => a.StartsWith("--ru=", StringComparison.Ordinal));
     var modelIds = args.Where(a => !a.StartsWith("--ru=", StringComparison.Ordinal)).ToArray();
     if (modelIds.Length > 0)

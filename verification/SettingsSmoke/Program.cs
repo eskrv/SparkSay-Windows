@@ -26,6 +26,14 @@ try
     settings.Save(preferences);
     settings = UserSettings.Load(preferences);
     Require(settings.Language == "ru" && settings.EffectOpacity == 0.4 && settings.InsertAfterDictation, "Roundtrip");
+    var elsewhere = Path.Combine(folder, "language.json");
+    foreach (var (saved, language) in new[] { ("en", "en"), ("xx", ""), ("RU", "") })
+    {
+        File.WriteAllText(elsewhere, $$"""{"Language":"{{saved}}","EffectOpacity":0.4}""");
+        var chosen = UserSettings.Load(elsewhere);
+        Require(chosen.Language == language && chosen.EffectOpacity == 0.4,
+            $"a saved language that is not offered gives way to the default, and nothing else does: {saved}");
+    }
     Require(settings.ApplyDictionary("Спарк Сей, Котёнок, кот. красный кот") == "SparkSay, Котёнок, cat. red cat",
         "Whole-word, case-insensitive, longest rule, nonrecursive");
     File.WriteAllText(preferences, "{");

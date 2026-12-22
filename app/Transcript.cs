@@ -44,7 +44,7 @@ internal sealed class Transcript
             switch (e.GetProperty("type").GetString())
             {
                 case "language":
-                    if (e.TryGetProperty("lang", out var lang) && lang.GetString() is "ru" or "en" or "uk")
+                    if (e.TryGetProperty("lang", out var lang) && lang.GetString() is "ru" or "en")
                         DetectedLanguage = lang.GetString();
                     break;
                 case "commit":

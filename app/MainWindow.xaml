@@ -1807,14 +1807,13 @@
                         <StackPanel>
                         <local:SettingsRow Style="{StaticResource GroupHead}"
                                            Header="Язык"
-                                           Description="Авто различает русский и английский. Украинский выбирается вручную">
+                                           Description="Авто различает русский и английский">
                             <ComboBox x:Name="RecognitionLanguage"
                                       SelectedIndex="0"
                                       SelectionChanged="RecognitionLanguageChanged">
                                 <ComboBoxItem Content="Авто" Tag="" />
                                 <ComboBoxItem Content="Русский" Tag="ru" />
                                 <ComboBoxItem Content="English" Tag="en" />
-                                <ComboBoxItem Content="Українська" Tag="uk" />
                             </ComboBox>
                         </local:SettingsRow>
                         <Expander x:Name="ModelSection" Style="{StaticResource CardExpander}">

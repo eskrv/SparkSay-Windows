@@ -87,7 +87,7 @@ internal sealed class UserSettings
     {
         if (Theme is not ("system" or "light" or "dark"))
             Theme = "system";
-        if (Language is not ("" or "ru" or "en" or "uk"))
+        if (Language is not ("" or "ru" or "en"))
             Language = "";
         if (CorrectionWindowSeconds is < 1 or > 60)
             CorrectionWindowSeconds = 5;
