@@ -26,6 +26,8 @@
 //!     if let tinyasr::Event::Commit(words) = e { println!("{words:?}") }
 //! }
 //! ```
+//!
+//! Modified for SparkSay, 2026-12-05 and 2026-12-23: see CHANGES.md.
 
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![deny(unsafe_code)]
@@ -47,6 +49,7 @@ mod onnx;
 mod par;
 mod pool;
 mod session;
+mod stop;
 mod text;
 mod vad;
 
@@ -56,6 +59,7 @@ use alloc::vec::Vec;
 
 pub use file::Transcription;
 pub use session::Session;
+pub use stop::Stopper;
 pub use vad::{Vad, VadState};
 
 /// Sample rate of all audio in and out (mono f32 in [-1, 1]).

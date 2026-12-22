@@ -1,5 +1,7 @@
 # tinyasr
 
+> This copy is modified for SparkSay. The upstream commit it comes from, and what was changed and when, are in [CHANGES.md](CHANGES.md).
+
 **Tiny** **A**utomatic **S**peech **R**ecognition library for running new trained Zipformer2 models, aimed to bring accurate on device speech recognition with small to download models.
 
 Demo at: https://dkaraush.github.io/tinyasr/web/

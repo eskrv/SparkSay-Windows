@@ -1,6 +1,7 @@
 /* tinyasr: on-device speech recognition (streaming with pause / end-of-turn detection, or a whole file).
- * Audio: mono float, 16 kHz, [-1, 1]. Not thread-safe per object; models can serve several sessions (each call runs
- * on the caller's thread, or on more: see tinyasr_set_threads).
+ * Audio: mono float, 16 kHz, [-1, 1]. Not thread-safe per object, but for tinyasr_session_abort; models can serve
+ * several sessions (each call runs on the caller's thread, or on more: see tinyasr_set_threads).
+ * Modified for SparkSay, 2026-12-23: see CHANGES.md.
  * Returned strings are UTF-8 JSON owned by the object, valid until its next call.
  * Model files are checked when loaded: a corrupted file, or one for another version, makes tinyasr_load return NULL
  * with the reason; it never crashes. Every function accepts NULL for its object and then does nothing: it returns
@@ -105,8 +106,11 @@ void tinyasr_set_threads(tinyasr_models *m, uint32_t threads);
 void tinyasr_set_parallel_for(tinyasr_models *m, tinyasr_parallel_for parallel_for, void *user, uint32_t threads);
 
 /* Live audio. langs: the codes of the languages to recognize in, comma-separated ("en", "en,ru"; NULL or "": all of
- * the model's; codes the model lacks are ignored), e.g. from a language ID the host runs. One fixes the language; with several every full-context pass runs in each of them and
- * the surest wins (that many times the cost). Starts from start_lang (may be NULL: the first).
+ * the model's; codes the model lacks are ignored), e.g. from a language ID the host runs. One fixes the language. With
+ * several the full-context pass runs in the current one, and at most every 2 s of audio, and at finish, in each of them;
+ * the current and the start language are favoured. The session switches once two such comparisons in a row pick the same
+ * other language (at finish one is enough for an utterance under 2 s) and it wrote words. Starts from start_lang (may be
+ * NULL: the first).
  * clock: monotonic seconds, or NULL. beam: beam width of the full-context passes (0: the default, 4; 1: greedy,
  * fastest; streaming text is always greedy). push / finish return a JSON array of events:
  *   {"type":"commit","words":[{"text":"Hello,","start":0.52,"end":0.9}, ...]}   final words, appended
@@ -121,6 +125,11 @@ tinyasr_session *tinyasr_session_new(const tinyasr_models *m, const char *langs,
                                      double (*clock)(void), uint32_t beam, int low_cpu);
 const char *tinyasr_session_push(tinyasr_session *s, const float *pcm, size_t n);
 const char *tinyasr_session_finish(tinyasr_session *s);
+/* Stops the session. May be called from any thread, also while push or finish runs on another one: that call returns
+ * NULL soon (tens of ms), and so does every later push and finish. Not while or after tinyasr_session_free. */
+void tinyasr_session_abort(const tinyasr_session *s);
+/* Samples of audio the session holds: the open region with its left context, normally under 30 s; 0 for NULL. */
+size_t tinyasr_session_kept(const tinyasr_session *s);
 const char *tinyasr_session_lang(const tinyasr_session *s); /* the current language's code (valid while the models are loaded) */
 void tinyasr_session_free(tinyasr_session *s);
 

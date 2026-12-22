@@ -1,5 +1,7 @@
 //! C ABI (include/tinyasr.h). Results are JSON text owned by the object they came from, valid until the next call
 //! on it.
+//!
+//! Modified for SparkSay, 2026-12-23: see CHANGES.md.
 #![allow(unsafe_code)]
 
 use alloc::boxed::Box;
@@ -8,12 +10,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, CStr};
 
-use crate::{Event, Files, Models, Options, Session, Transcription, Word};
+use crate::{Event, Files, Models, Options, Session, Stopper, Transcription, Word};
 
 pub struct CSession {
     m: &'static Models,
     s: Session<'static>,
     out: Vec<u8>,
+    stop: Stopper, // apart from `s`: read by tinyasr_session_abort while a call has `s`
 }
 
 pub struct CFile {
@@ -283,29 +286,55 @@ pub unsafe extern "C" fn tinyasr_session_new(
         opt.clock = Some(Box::new(move || c()));
     }
     let s = Session::new(m, &unsafe { langs(lang_list) }, opt);
-    Box::into_raw(Box::new(CSession { m, s, out: Vec::new() }))
+    let stop = s.stopper();
+    Box::into_raw(Box::new(CSession { m, s, out: Vec::new(), stop }))
 }
 
-/// Feed n samples (16 kHz); returns the events (JSON array).
+/// What `call` reports as JSON; null for a null session, or one that was stopped.
+/// # Safety: s is null or came from tinyasr_session_new, and no other thread is in a call on it but
+/// tinyasr_session_abort.
+unsafe fn events(s: *mut CSession, call: impl FnOnce(&mut Session<'static>) -> Vec<Event>) -> *const c_char {
+    if s.is_null() {
+        return core::ptr::null();
+    }
+    // SAFETY: only this thread uses these two fields; the whole object is not borrowed, as another thread may be
+    // reading `stop`.
+    let (session, out) = unsafe { (&mut (*s).s, &mut (*s).out) };
+    let ev = call(session);
+    if session.stopper().stopped() {
+        return core::ptr::null();
+    }
+    put(out, &events_json(&ev))
+}
+
+/// Feed n samples (16 kHz); returns the events (JSON array), or null once the session is stopped.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinyasr_session_push(s: *mut CSession, pcm: *const f32, n: usize) -> *const c_char {
-    // SAFETY: s is null or came from tinyasr_session_new; pcm is null or points to n floats.
-    let Some(s) = (unsafe { s.as_mut() }) else {
-        return core::ptr::null();
-    };
-    let e = events_json(&s.s.push(unsafe { samples(pcm, n) }));
-    put(&mut s.out, &e)
+    // SAFETY: s as `events` asks; pcm is null or points to n floats.
+    unsafe { events(s, |s| s.push(samples(pcm, n))) }
 }
 
-/// End of audio: the last events (everything final).
+/// End of audio: the last events (everything final), or null once the session is stopped.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinyasr_session_finish(s: *mut CSession) -> *const c_char {
+    // SAFETY: s as `events` asks.
+    unsafe { events(s, |s| s.finish()) }
+}
+
+/// Stop the session, from any thread: a push or finish running on another one returns null soon.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_session_abort(s: *const CSession) {
+    if !s.is_null() {
+        // SAFETY: s came from tinyasr_session_new and is not freed yet; this field is never written after.
+        unsafe { &(*s).stop }.stop();
+    }
+}
+
+/// Samples of audio the session holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tinyasr_session_kept(s: *const CSession) -> usize {
     // SAFETY: s is null or came from tinyasr_session_new.
-    let Some(s) = (unsafe { s.as_mut() }) else {
-        return core::ptr::null();
-    };
-    let e = events_json(&s.s.finish());
-    put(&mut s.out, &e)
+    unsafe { s.as_ref() }.map_or(0, |s| s.s.kept())
 }
 
 /// The session's language code (valid while the models are loaded).

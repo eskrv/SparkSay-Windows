@@ -1,0 +1,4 @@
+# The C runtime goes into tinyasr.dll: a Windows computer may not have VCRUNTIME140.dll.
+# Cargo reads this file only when it is run in this folder.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

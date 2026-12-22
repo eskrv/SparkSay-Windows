@@ -1,3 +1,4 @@
+# Modified for SparkSay, 2026-12-05: see CHANGES.md.
 [package]
 name = "tinyasr"
 version = "0.1.0"

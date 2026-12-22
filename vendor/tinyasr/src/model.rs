@@ -6,6 +6,8 @@
 //! - streaming (`Stream`): 32-frame chunks at 50 Hz (64 feature frames, 640 ms) with 128 frames of left context,
 //!   carrying the attention keys/values, the nonlinear-attention input and the convolution tails between chunks,
 //!   as icefall's `streaming_forward` and the sherpa-onnx export do.
+//!
+//! Modified for SparkSay, 2026-12-23: see CHANGES.md.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
@@ -849,7 +851,7 @@ fn run(layers: &[Layer], x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState
     });
     match st {
         Some(s) => layers.iter().zip(s.iter_mut()).for_each(|(l, s)| l.forward(x, t, Some(s), left, masked, &pe)),
-        None => layers.iter().for_each(|l| l.forward(x, t, None, left, masked, &pe)),
+        None => layers.iter().take_while(|_| !crate::stop::requested()).for_each(|l| l.forward(x, t, None, left, masked, &pe)),
     }
 }
 
@@ -1765,7 +1767,7 @@ impl Model {
         let (out, ids) = &self.joiner.out[lang];
         let mut toks = Vec::new();
         let mut h = vec![0.0; jd];
-        for i in 0..t {
+        for i in (0..t).take_while(|_| !crate::stop::requested()) {
             // up to max_symbols() tokens per 40 ms frame (fast speech needs more than one)
             for _ in 0..max_symbols() {
                 let e = &ep[i * jd..(i + 1) * jd];
@@ -1794,7 +1796,7 @@ impl Model {
         let ep = self.joiner.enc.apply(enc, t);
         let mut ihc = IhCache::default();
         let (out, ids) = &self.joiner.out[lang];
-        for i in 0..t {
+        for i in (0..t).take_while(|_| !crate::stop::requested()) {
             let mut cand: Vec<(f32, usize, usize, f32)> = Vec::new(); // (score, hyp, output index, token logp)
             let nh = hyps.len();
             let hrows = self.joint_rows(&ep, i, &hyps.iter().map(|h| &h.dec).collect::<Vec<_>>());
@@ -1859,7 +1861,7 @@ impl Model {
             return Vec::new();
         }
         buckets[0] = self.start_beam(lang);
-        for i in 0..t {
+        for i in (0..t).take_while(|_| !crate::stop::requested()) {
             let mut cur = core::mem::take(&mut buckets[i]);
             for _round in 0..=TDT_MAX_SYM {
                 if cur.is_empty() {
@@ -1946,7 +1948,7 @@ impl Model {
         let mut h = vec![0.0; jd];
         let argmax = |v: &[f32], from: usize| (from..v.len()).fold(from, |a, j| if v[j] > v[a] { j } else { a });
         let mut i = dec.skip;
-        while i < t {
+        while i < t && !crate::stop::requested() {
             let e = &ep[i * jd..(i + 1) * jd];
             crate::kernels::vector(#[inline(always)] || h.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
             let logit = out.apply(&h, 1);
@@ -1971,7 +1973,7 @@ impl Model {
             }
             i += d;
         }
-        dec.skip = i - t;
+        dec.skip = i.saturating_sub(t); // (a stopped pass ends before t)
         toks
     }
 
@@ -1991,7 +1993,7 @@ impl Model {
     /// The full-context encoder output of `audio` (frames at 25 Hz x 512, their count); None if it is too short.
     pub fn encode_audio(&self, audio: &[f32], lang: usize) -> Option<(Vec<f32>, usize)> {
         let t = Fbank::num_frames(audio.len());
-        if t < 16 {
+        if t < 16 || crate::stop::requested() {
             return None;
         }
         let feats = Fbank::new().frames(audio, 0, t);
@@ -2170,7 +2172,7 @@ impl<'m> Stream<'m> {
         }
         let mut out = Vec::new();
         let (win, step) = (self.window(), 2 * self.m.chunk);
-        while self.chunks * step + win <= self.nfeat {
+        while self.chunks * step + win <= self.nfeat && !crate::stop::requested() {
             let s = self.chunks * step - self.feat0;
             let t = self.chunk(&self.feats[s * BINS..(s + win) * BINS].to_vec());
             out.extend(t);
